@@ -4,9 +4,37 @@
 
 ## Loading or upgrading
 
-In **OBS → Tools → Scripts**, add `obs_replay_organizer.lua` or select the existing script and click **Reload**. The description should show **ReplayRoute 2.3.1**.
+In **OBS → Tools → Scripts**, add `obs_replay_organizer.lua` or select the existing script and click **Reload**. The description should show **ReplayRoute 2.4.0**.
 
-Keep the existing filename and location when upgrading to retain settings and the pending queue. Set **Base folder** to a writable local directory on the same drive and volume as your clips. A drive root such as `D:\` and a directory such as `D:\.clips` are supported. New installations use `Unclassified` for ambiguous clips.
+Keep the script filename and location when upgrading. Choose a writable folder. Ambiguous clips go to `Unclassified` by default.
+
+## New in 2.4.0
+
+### Automatic routing and diagnostics
+
+Leave **Base folder** empty to follow OBS. If OBS writes `C:\Videos\Replay.mkv`, a Rocket League replay can land in `C:\Videos\Rocket League\Replay.mkv`. Each entry follows its original recording directory across profile switches. Choose a custom local folder on the same volume to override this. **Use OBS recording folder** clears the override. Upgrades preserve explicitly saved paths.
+
+**Test detection** previews the executable, detection reason and destination without creating folders or moving files. It checks volume compatibility. Write permissions are tested during a move. **Retry blocked clips** queues blocked operations without applying a rule draft. Disconnecting a drive keeps its tracking records. Cleanup requires a confirmed missing file and an accessible parent directory.
+
+### Disconnected drives
+
+**Drive offline** identifies the missing volume and its clip count. Open **Manage games and settings → Unavailable clips** to review the paths. These references stay out of the normal clip picker and retries until their source is available. Reconnect the drive using its previous letter, click **Refresh status** and then **Retry blocked clips** if needed.
+
+**Remove from history** forgets the selected reference. **Clear unavailable clips** requires a second click to confirm. A changed list requires a fresh confirmation. Both actions leave video files intact. Interrupted moves retain their recovery records.
+
+### Game names and Display Capture
+
+Rules and matching existing folders take priority. For newly discovered games, ReplayRoute checks local version metadata when the executable is in the foreground and accepts titles consistent with the game. It recognizes internal names such as `r5apex.exe` and `DungeonCrawler.exe`, falling back to a cleaned executable name. A successful move saves the mapping.
+
+**Display Capture (experimental)** is off by default. Discovery requires a visible display source, a foreground window covering its monitor and a recognized game or library path. Common desktop apps are excluded. The active window can belong to another monitor. Clicking the test button may focus OBS, so verify with a replay hotkey in the game.
+
+### Filenames, corrections and preferences
+
+- Leave **Filename template** empty to keep the OBS name. Try `{game} - {date} {time}` or `{game} - Clip {number}`. Use `{original}` for the original stem. Dates and times are local. The counter is global. Names are set when new clips enter the queue. Extensions are preserved and duplicates get numbered suffixes.
+- Under **Manage games and settings**, use **Select last moved clip** to reclassify a completed clip. **Undo last move** restores the preceding path, including across restarts. It verifies file identity, size and timestamps and stops if the file changed or the original path is occupied. Learned rules remain intact. Moves made before 2.4.0 have no undo identifier.
+- **Language** follows OBS or explicitly selects English or Spanish. Reopen Scripts to refresh all labels.
+- **Export settings** writes `ReplayRoute-settings.json` in the settings folder or beside the script if blank. **Import and replace settings** replaces saved preferences and rules. Export current preferences first if you want to restore them later. Check personalized paths after switching PCs. The queue, history, counter and video files stay separate.
+- Automatic tracking keeps up to 500 recent clips and protects inaccessible entries. Older accessible receipts become completed as more automatic clips arrive. Videos stay in place. Unresolved entries are never capped.
 
 ## Rules and reclassification
 
@@ -38,7 +66,7 @@ ReplayRoute checks visible Game Capture and Window Capture sources in the progra
 
 If Game Capture releases the game during Alt-Tab, ReplayRoute remembers the last confirmed executable on that source for 45 seconds. It checks the Windows process list only when a saved replay needs that fallback. Changing the program scene or hiding the source clears its remembered game. With no live hook, a specific-window Game Capture setting still supplies a candidate, even on sources without hook information. A disagreement with another candidate or a known foreground game leaves the clip unclassified. A known foreground game can identify a clip when there is no capture candidate.
 
-Deadlock (`project8.exe` and `deadlock.exe`) is included by default so its Valve codename maps cleanly to `Deadlock`. All other games are learned automatically from **Game Capture** or can be added in **Game list**.
+The game list starts empty. A successful move for a newly detected game saves its first rule.
 
 ## File protection
 
@@ -58,7 +86,7 @@ Click **Refresh status** for Replay Buffer state, pending/blocked/unclassified c
 
 Replay Buffer startup is requested only when enabled, then its state is checked. Enable Replay Buffer and configure encoding in OBS first. Failure messages point to **Settings → Output** and the OBS log.
 
-History is capped at 80 messages and completed receipts at 100 entries. Open advanced settings to see recent events. If auto-routed clips from previous calendar months have the folders you want, **Finish tracking** marks them complete. Their files stay where they are and later game renames skip them. Clips from this month, blocked moves and unclassified clips stay available. The action appears when eligible clips exist.
+History is capped at 80 messages and completed receipts at 100 entries. Open advanced settings to see recent events. If auto-routed clips from previous calendar months have the folders you want, **Finish tracking** marks them complete. Their files stay where they are and later game renames skip them. This manual action skips the current month, blocked moves and unclassified clips. The action appears when eligible clips exist.
 
 ## First-run check
 

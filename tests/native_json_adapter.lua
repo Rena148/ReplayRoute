@@ -18,14 +18,20 @@ bool obs_data_save_json_safe(void*,const char*,const char*,const char*);
 void* obs_data_create_from_json_file_safe(const char*,const char*);
 ]]
 local lib=ffi.load(assert(os.getenv('OBS_BIN'))..'/obs.dll')
-local fields={'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing'}
+local fields={'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp'}
 local function save(d,path)
- local native=lib.obs_data_create();lib.obs_data_set_int(native,'version',d.version)
+ local native=lib.obs_data_create()
+ if d.format then
+  for k,v in pairs(d) do lib.obs_data_set_string(native,k,v) end
+  local ok=lib.obs_data_save_json_safe(native,path,'tmp','bak')
+  lib.obs_data_release(native);return ok
+ end
+ lib.obs_data_set_int(native,'version',d.version)
  lib.obs_data_set_string(native,'history',d.history)
  local arr=lib.obs_data_array_create()
  for _,row in ipairs(d.queue) do
   local n=lib.obs_data_create()
-  for _,f in ipairs(fields) do lib.obs_data_set_string(n,f,row[f]) end
+  for _,f in ipairs(fields) do if row[f] then lib.obs_data_set_string(n,f,row[f]) end end
   lib.obs_data_array_push_back(arr,n);lib.obs_data_release(n)
  end
  lib.obs_data_set_array(native,'queue',arr);lib.obs_data_array_release(arr)
@@ -45,4 +51,17 @@ local function load(path)
  end
  lib.obs_data_release(n);return d
 end
-return {save=save,load=load}
+ffi.cdef[[
+void *obs_data_create_from_json_file(const char*);
+bool obs_data_has_user_value(void*,const char*);
+]]
+local function preferences(path)
+ local n=lib.obs_data_create_from_json_file(path);if n==nil then return nil end
+ local d={}
+ for _,key in ipairs({'format','game_rules_v2','learned_games','default_folder','destination_base_dir',
+   'rr_language','rr_template','subfolder_by_date','auto_start_replay_buffer','auto_create_game_folders','rr_display'}) do
+  if lib.obs_data_has_user_value(n,key) then d[key]=ffi.string(lib.obs_data_get_string(n,key)) end
+ end
+ lib.obs_data_release(n);return d
+end
+return {save=save,load=load,preferences=preferences}

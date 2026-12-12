@@ -12,14 +12,14 @@
     Script Lua ligero para <b>OBS Studio en Windows de 64 bits</b> que organiza tus clips del Búfer de Reproducción en carpetas por juego — sin abrir consolas, lanzar procesos externos ni conectarse a internet.
   </p>
   <p>
-    <a href="#versiones-y-descarga"><img alt="Versión 2.3.1" src="https://img.shields.io/badge/versi%C3%B3n-2.3.1-2563eb?style=flat-square"></a>
+    <a href="#versiones-y-descarga"><img alt="Versión 2.4.0" src="https://img.shields.io/badge/versi%C3%B3n-2.4.0-2563eb?style=flat-square"></a>
     <img alt="Plataforma: Windows x64" src="https://img.shields.io/badge/Windows_x64-OBS_Studio_(LuaJIT)-1e293b?style=flat-square">
     <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/licencia-MIT-3a3a3a?style=flat-square"></a>
     <img alt="Sin telemetría · Offline" src="https://img.shields.io/badge/offline-sin_telemetr%C3%ADa-16a34a?style=flat-square">
   </p>
   <p>
-    <a href="https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua"><img alt="Descargar obs_replay_organizer.lua" src="https://img.shields.io/badge/Descargar-obs__replay__organizer.lua_(v2.3.1)-2563eb?style=for-the-badge&logo=lua&logoColor=white" height="40"></a>
-    <a href="https://github.com/Rena148/ReplayRoute/archive/refs/tags/v2.3.1.zip"><img alt="Descargar código fuente ZIP" src="https://img.shields.io/badge/Archivo_fuente-.zip-334155?style=for-the-badge" height="40"></a>
+    <a href="https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua"><img alt="Descargar obs_replay_organizer.lua" src="https://img.shields.io/badge/Descargar-obs__replay__organizer.lua-2563eb?style=for-the-badge&logo=lua&logoColor=white" height="40"></a>
+    <a href="https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip"><img alt="Descargar código fuente ZIP" src="https://img.shields.io/badge/Archivo_fuente-.zip-334155?style=for-the-badge" height="40"></a>
   </p>
   <p>
     <sub>Solo necesitas <code>obs_replay_organizer.lua</code> para usarlo en OBS Studio · <a href="#versiones-y-descarga">Versiones y archivos directos</a></sub>
@@ -34,14 +34,6 @@
     <a href="docs/GUIDE.es.md">Guía de usuario</a>
   </p>
 </div>
-
-<br>
-
-<p align="center">
-  <img src="docs/preview.png" width="840" alt="ReplayRoute 2.3.1 dentro de Scripts de OBS Studio con las opciones avanzadas colapsadas">
-  <br>
-  <sub>Panel principal en OBS Studio con el estado del Búfer de Reproducción, contadores y controles avanzados ocultos.</sub>
-</p>
 
 <br>
 
@@ -74,23 +66,22 @@ ReplayRoute no requiere instalador. **`obs_replay_organizer.lua` es el único ar
 
 | Opción de descarga | Contenido | Enlace |
 |---|---|---|
-| **Solo el script (Recomendado)** | Archivo único `obs_replay_organizer.lua` para OBS (descarga directa en 1 clic desde Releases) | [`obs_replay_organizer.lua` (v2.3.1)](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) · [Ver código](https://github.com/Rena148/ReplayRoute/blob/v2.3.1/obs_replay_organizer.lua) |
-| **Repositorio completo (`.zip`)** | Paquete completo de `v2.3.1` con guía de usuario, capturas y suite de pruebas en LuaJIT | [`ReplayRoute-v2.3.1.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/tags/v2.3.1.zip) |
+| **Solo el script (Recomendado)** | Archivo único `obs_replay_organizer.lua` para OBS (descarga directa en 1 clic desde Releases) | [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) · [Ver código](https://github.com/Rena148/ReplayRoute/blob/main/obs_replay_organizer.lua) |
+| **Repositorio completo (`.zip`)** | Paquete completo de `v2.4.0` con guías y pruebas en LuaJIT | [`ReplayRoute-main.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip) |
 | **Releases y versiones anteriores** | Etiquetas publicadas, notas de versión e historial de cambios | [GitHub Releases](https://github.com/Rena148/ReplayRoute/releases) · [Tags](https://github.com/Rena148/ReplayRoute/tags) · [Changelog](CHANGELOG.md) |
 
-### Versiones recientes
+### Novedades · 2.4.0
 
-- **`v2.3.1`** — Lista predeterminada minimalista (solo Deadlock), limpieza automática de clips `unclassified` y `auto_routed` borrados del disco al abrir/refrescar/reintentar, capturas sin bordes y documentación bilingüe.
-- **`v2.3.0`** — Detección nativa de hook en Game Capture (pantalla completa), gracia de 45 s en Alt-Tab validando procesos en Windows, limpieza de sufijos técnicos, reutilización de carpetas existentes, limpieza de carpetas vacías e interfaz compacta en OBS.
-- **`v2.2.0`** — Flujo simplificado dentro de OBS para agregar o actualizar reglas.
-
-Consulta [CHANGELOG.md](CHANGELOG.md) para ver el historial completo.
+- **Inicio automático de la organización.** Deja vacía la carpeta base para seguir a OBS. La lista de juegos se crea mientras juegas.
+- **Control de los clips.** Prueba la detección, selecciona el último clip, deshaz su movimiento o personaliza los nombres con `{game} - {date} {time}`.
+- **Unidades desconectadas.** Las referencias inaccesibles se revisan en **Clips no disponibles**. Puedes quitarlas una por una o confirmar la limpieza del grupo sin borrar videos.
+- **Ajustes portátiles.** Elige el idioma e importa o exporta tus preferencias sin incluir el historial. [Guía de la versión 2.4.0](docs/GUIDE.es.md#novedades-de-la-versión-240).
 
 ## Inicio rápido
 
-1. Descarga [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) (o descarga y extrae [`ReplayRoute-v2.3.1.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/tags/v2.3.1.zip)) en una carpeta fija con permisos de escritura.
+1. Descarga [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) (o descarga y extrae [`ReplayRoute-main.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip)) en una carpeta fija con permisos de escritura.
 2. Abre **OBS → Herramientas → Scripts → `+`** y selecciona `obs_replay_organizer.lua`.
-3. Configura **Base folder** en una carpeta local dentro de la **misma unidad y volumen que tus clips originales** (el ejemplo inicial es `D:\Videos`; ajústalo a tu disco).
+3. Deja **Carpeta base** vacía para seguir la ruta de OBS o elige una carpeta local en el mismo volumen.
 4. Activa y configura el **Búfer de reproducción** en **OBS → Ajustes → Salida** y asigna un atajo de teclado para guardar replays.
 5. Abre un juego capturado con **Game Capture** (*Capturar cualquier aplicación a pantalla completa* o *Capturar ventana específica*), guarda un replay y pulsa **Refresh status** para confirmar adónde se movió.
 
@@ -101,19 +92,12 @@ Consulta [CHANGELOG.md](CHANGELOG.md) para ver el historial completo.
 
 - **Sin sobrescrituras:** si ya existe un archivo con el mismo nombre, añade un sufijo numérico (`clip (1).mp4`) y el movimiento nativo Win32 impide reemplazar archivos existentes.
 - **Detección por escena y captura:** consulta las fuentes visibles (`Game Capture` y `Window Capture`), incluidos grupos y escenas anidadas.
-- **Lista inicial limpia:** solo incluye Deadlock (`project8.exe` / `deadlock.exe`) por defecto; los demás juegos se aprenden solos o se agregan en OBS.
 - **Recuperación tras cierres:** la cola persistente (`obs_organizer_state.json` + `.bak`) reconcilia movimientos interrumpidos al volver a abrir OBS.
 - **Reintentos acotados:** si un clip sigue ocupado por Windows tras guardarse, reintenta hasta seis veces con espera creciente antes de marcarlo para revisión manual.
 - **Mantenimiento automático:** los clips eliminados manualmente desaparecen de **Clip to reclassify** cuando **Base folder** está disponible, y las carpetas vacías sobrantes tras reclasificar se eliminan solas.
 - **Inicio automático opcional:** puede solicitar activar el Búfer de reproducción al iniciar OBS.
 
 ## Gestión de juegos y clips
-
-<p align="center">
-  <img src="docs/preview-manage.png" width="840" alt="ReplayRoute 2.3.1 con Manage games and settings expandido mostrando Game list, Clip to reclassify y botones de reclasificación">
-  <br>
-  <sub>Panel <b>Manage games and settings</b> expandido: editor de reglas, selector de clips y botones de asignación.</sub>
-</p>
 
 Con **Auto-create game folders** activado (por defecto), ReplayRoute toma el ejecutable reportado por Game Capture, limpia sufijos técnicos (`-Win64-Shipping`, `_dx12`, etc.), reutiliza una subcarpeta coincidente única que ya exista en **Base folder** (por ejemplo `rocketleague.exe` → `Rocket League`) o crea una carpeta con el nombre limpio y guarda la regla tras completar el movimiento.
 
@@ -155,6 +139,7 @@ Requisitos: **Windows x64**, **Python de 64 bits** y **OBS Studio** instalado. P
 
 ```powershell
 python tests/run_lua.py tests/test_organizer.lua
+python tests/run_lua.py tests/test_bindings.lua
 ```
 
 Si instalaste OBS en otra ruta:
@@ -162,6 +147,7 @@ Si instalaste OBS en otra ruta:
 ```powershell
 $env:OBS_BIN = 'E:\Apps\obs-studio\bin\64bit'
 python tests/run_lua.py tests/test_organizer.lua
+python tests/run_lua.py tests/test_bindings.lua
 ```
 
 La suite corre con LuaJIT y `libobs` reales de OBS usando archivos temporales, enumeración de procesos Win32, bloqueos reales de archivo, señales simuladas de captura/escena y persistencia JSON.

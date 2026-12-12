@@ -4,9 +4,37 @@
 
 ## Carga o actualización
 
-En **OBS → Herramientas → Scripts**, agrega `obs_replay_organizer.lua` o selecciona el script existente y pulsa **Recargar (`↻`)**. La descripción debe mostrar **ReplayRoute 2.3.1**.
+En **OBS → Herramientas → Scripts**, agrega `obs_replay_organizer.lua` o selecciona el script existente y pulsa **Recargar (`↻`)**. La descripción debe mostrar **ReplayRoute 2.4.0**.
 
-Conserva el mismo nombre de archivo y ubicación al actualizar para mantener tus ajustes y la cola pendiente. Configura **Base folder** en una carpeta local con permisos de escritura dentro de la misma unidad y volumen que tus clips originales. Se admiten tanto raíces de unidad como `D:\` como carpetas ocultas como `D:\.clips`. Las instalaciones nuevas usan `Unclassified` para clips ambiguos.
+Conserva el nombre del archivo y su ubicación al actualizar. Usa una carpeta con permisos de escritura. Los clips ambiguos se guardan en `Unclassified` de forma predeterminada.
+
+## Novedades de la versión 2.4.0
+
+### Carpeta automática y diagnóstico
+
+Deja **Carpeta base** vacía para usar la carpeta donde OBS guarda cada replay. Por ejemplo, si OBS crea `C:\Videos\Replay.mkv`, un clip de Rocket League puede terminar en `C:\Videos\Rocket League\Replay.mkv`. El archivo original de cada entrada determina su ubicación aunque cambies de perfil. Para elegir otra carpeta, selecciona una ruta local en el mismo volumen. **Usar carpeta de grabación de OBS** borra la ruta personalizada. Las rutas guardadas explícitamente se conservan al actualizar.
+
+**Probar detección** muestra el ejecutable, el motivo y la ruta prevista sin crear carpetas ni mover clips. Comprueba el volumen, pero los permisos de escritura se comprueban al mover. **Reintentar clips bloqueados** vuelve a poner esos clips en cola sin aplicar el borrador de reglas. Si una unidad se desconecta, se conserva el seguimiento. La limpieza exige que Windows confirme la ausencia del archivo y que la carpeta que lo contenía esté disponible.
+
+### Unidades desconectadas
+
+**Unidad desconectada** indica qué unidad falta y cuántos clips esperan. En **Administrar juegos y ajustes → Clips no disponibles** puedes revisar las rutas. Las entradas quedan fuera de la lista de reclasificación y de los reintentos mientras el origen siga inaccesible. Para recuperarlas, reconecta la unidad con la misma letra, pulsa **Actualizar estado** y, si corresponde, **Reintentar clips bloqueados**.
+
+**Quitar del historial** olvida la referencia elegida. **Limpiar clips no disponibles** requiere una segunda pulsación para confirmar. Si la lista cambia, revisa el nuevo total antes de confirmar. Ambas acciones conservan los archivos de video. Los movimientos interrumpidos mantienen su registro de recuperación.
+
+### Nombres y captura de pantalla
+
+Para juegos nuevos tienen prioridad las reglas y las carpetas existentes. Cuando el ejecutable está disponible en primer plano, el script consulta sus metadatos locales y acepta un título coherente con el juego. También reconoce nombres internos como `r5apex.exe` y `DungeonCrawler.exe`. Si nada coincide, utiliza el nombre limpio del ejecutable. El juego queda registrado tras el primer movimiento exitoso.
+
+Activa **Captura de pantalla (experimental)** solo si la necesitas. El descubrimiento exige una fuente de pantalla visible, una ventana que cubra el monitor y un juego conocido o una ruta de biblioteca reconocida. Excluye aplicaciones comunes. La ventana activa podría pertenecer a otro monitor. Al pulsar el botón de prueba OBS puede quedar en primer plano, así que verifica también con el atajo del replay dentro del juego.
+
+### Nombres de archivo, correcciones y ajustes
+
+- Deja **Plantilla de nombre** vacía para preservar el nombre de OBS. Prueba `{game} - {date} {time}` o `{game} - Clip {number}`. También puedes incluir `{original}` sin extensión. La fecha y hora son locales, el contador es general y la extensión se conserva. La plantilla se fija al encolar un replay nuevo. Un nombre ocupado recibe un sufijo.
+- En **Administrar juegos y ajustes**, usa **Seleccionar último clip movido** para reclasificarlo. **Deshacer último movimiento** devuelve el archivo a su ruta anterior, incluso después de reiniciar OBS. Comprueba su identidad, tamaño y marcas de tiempo. Si cambió o la ruta original está ocupada, se detiene. Las reglas aprendidas permanecen. Los movimientos anteriores a 2.4.0 carecen de identificador para deshacer.
+- **Idioma** permite seguir a OBS o elegir inglés o español. Reabre Scripts para actualizar todas las etiquetas.
+- **Exportar ajustes** guarda `ReplayRoute-settings.json` en la carpeta de ajustes o junto al script si está vacía. **Importar y reemplazar ajustes** sustituye las preferencias y reglas guardadas. Exporta primero tus preferencias actuales si quieres recuperarlas. Comprueba la ruta personalizada al cambiar de equipo. La cola, el historial, el contador y los videos quedan fuera del archivo.
+- El seguimiento automático conserva hasta 500 clips recientes y protege las entradas inaccesibles. Los anteriores disponibles pasan a completados al recibir más clips automáticos. Esto no borra videos. La cola de clips sin resolver no se recorta.
 
 ## Reglas y reclasificación
 
@@ -38,7 +66,7 @@ ReplayRoute revisa las fuentes visibles de **Game Capture** y **Window Capture**
 
 Si Game Capture pierde el hook al hacer Alt-Tab, ReplayRoute recuerda el último ejecutable confirmado en esa fuente durante 45 segundos. Solo consulta la lista de procesos de Windows cuando un replay guardado necesita usar ese respaldo. Cambiar la escena de programa u ocultar la fuente borra el juego recordado. Sin hook vivo, una captura configurada por ventana específica en Game Capture sigue aportando un candidato incluso en fuentes sin señal de hook. Cualquier desacuerdo entre candidatos o con un juego conocido en primer plano deja el clip sin clasificar. Un juego conocido en primer plano puede identificar el clip cuando no hay otro candidato de captura.
 
-Deadlock (`project8.exe` y `deadlock.exe`) viene incluido por defecto para que el nombre interno de Valve apunte limpio a `Deadlock`. Todos los demás juegos se aprenden automáticamente desde **Game Capture** o se añaden en **Game list**.
+La lista de juegos empieza vacía. El primer movimiento correcto de un juego detectado crea su regla.
 
 ## Protección de archivos
 
@@ -58,7 +86,7 @@ Pulsa **Refresh status** para ver el estado del Búfer de reproducción, los con
 
 El inicio automático del Búfer de reproducción solo se solicita cuando está activado en opciones, comprobando después su estado real. Activa y configura primero el Búfer de reproducción en **OBS → Ajustes → Salida**.
 
-El historial conserva hasta 80 mensajes y 100 registros completados recientes. Abre **Manage games and settings** para consultar el historial reciente. Si los clips auto-clasificados de meses anteriores ya están en su carpeta final, usa **Finish tracking** para marcarlos como completados sin mover archivos y evitar que futuros renombrados de reglas los muevan. Los clips del mes actual, los bloqueados y los no clasificados permanecen disponibles.
+El historial conserva hasta 80 mensajes y 100 registros completados recientes. Abre **Manage games and settings** para consultar el historial reciente. Si los clips auto-clasificados de meses anteriores ya están en su carpeta final, usa **Finish tracking** para marcarlos como completados sin mover archivos y evitar que futuros renombrados de reglas los muevan. Esta acción manual omite los clips del mes actual, los bloqueados y los no clasificados.
 
 ## Comprobación inicial
 

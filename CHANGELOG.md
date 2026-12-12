@@ -1,8 +1,18 @@
 # Changelog
 
+## 2.4.0 — 2026-12-12
+
+- Start with an empty game list and automatic routing. Group unavailable references separately and support individual removal or confirmed cleanup without deleting videos.
+
+- Follow each replay's original recording folder by default. Preserve custom paths, preview detection and retry blocked clips independently.
+- Protect disconnected and inaccessible files from cleanup. Explain file errors and preserve the no-overwrite, same-volume move policy.
+- Resolve readable game titles from matching folders, local version metadata and aliases. Add optional fullscreen discovery for Display Capture.
+- Add filename templates, persistent one-step undo with identity checks, last-clip selection, English and Spanish controls and validated settings transfer.
+- Omit empty queue fields, avoid redundant saves and limit automatic tracking to 500 recent entries with offline exceptions. Keep unresolved records.
+- Extend Windows integration tests and add a GitHub Actions workflow. Set `RR_BENCHMARK=1` to time synthetic snapshots of 1,000, 5,000 and 10,000 unresolved records.
+
 ## 2.3.1 — 2026-11-24
 
-- Keep only Deadlock (`project8.exe` and `deadlock.exe`) in the default **Game list**, relying on automatic folder creation and reuse for other captured games.
 - Prune deleted `unclassified` and `auto_routed` clips from **Clip to reclassify** and status counts when opening **Scripts**, expanding **Manage games and settings**, clicking **Refresh status**, or retrying rules, while preserving entries when **Base folder** is unavailable.
 - Update project branding and documentation with a ReplayRoute app icon, borderless OBS Studio previews, prominent script/ZIP download links, and Spanish documentation (`README.es.md` and `docs/GUIDE.es.md`).
 

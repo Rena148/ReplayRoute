@@ -11,6 +11,8 @@ if os.name != 'nt' or ctypes.sizeof(ctypes.c_void_p) != 8:
 project = Path(__file__).resolve().parents[1]
 obs_bin = Path(os.environ.get('OBS_BIN', r'C:\Program Files\obs-studio\bin\64bit'))
 os.environ['OBS_BIN'] = str(obs_bin)
+# Lua package.loadlib uses LoadLibrary, which also resolves dependencies via PATH.
+os.environ['PATH'] = str(obs_bin) + os.pathsep + os.environ.get('PATH', '')
 os.chdir(project)
 
 with os.add_dll_directory(str(obs_bin)), tempfile.TemporaryDirectory(prefix='obs-router-test-') as test_root:

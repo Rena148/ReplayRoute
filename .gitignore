@@ -11,3 +11,6 @@ test-results/
 *.mov
 *.flv
 *.ts
+ReplayRoute-settings.json*
+/dist/
+/backup-*/

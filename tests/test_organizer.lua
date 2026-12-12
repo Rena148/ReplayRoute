@@ -35,6 +35,8 @@ function o.obs_data_save_json_safe(d,path)
  if datafail then return false end
  return native_json.save(d,path)
 end
+o.obs_data_create_from_json_file=native_json.preferences
+function o.obs_data_has_user_value(d,key) return d[key]~=nil end
 function o.obs_data_create_from_json_file_safe(path) return native_json.load(path) end
 function o.timer_add(f,ms) timers[f]=ms end
 function o.timer_remove(f) timers[f]=nil end
@@ -94,13 +96,14 @@ function o.obs_properties_add_button(p,k,label,cb)
 end
 function script_path() return root..'/' end
 local script='obs_replay_organizer.lua'
-local focused='test-desktop.exe'
+local focused,focused_path,fullscreen='test-desktop.exe',nil,false
 local function load_router()
- OBS_ORGANIZER_TEST={foreground=function() return focused end}
+ OBS_ORGANIZER_TEST={foreground=function() return focused,focused_path,fullscreen end}
  assert(loadfile(script))()
 end
 load_router()
 local settings={}; script_defaults(settings)
+assert(settings.game_rules_v2=='' and settings.destination_base_dir=='')
 settings.destination_base_dir=root..'/dest'
 settings.auto_start_replay_buffer=false
 assert(settings.auto_create_game_folders==true,'automatic folders should default to enabled')
@@ -317,9 +320,8 @@ assert(not full.signals.hooked and select(2,t.detect())==nil,'hidden source stil
 full.visible=true;core_signals.source_activate({source=full});fire_sync()
 assert(select(2,t.detect())==nil,'re-enabled source inherited grace')
 
--- Default game list keeps only Deadlock; test rules below opt into CS2 and Valorant explicitly.
-scene.items={};focused='project8.exe';assert(select(2,t.detect())=='Deadlock')
-focused='helldivers2.exe';assert(select(2,t.detect())==nil,'only Deadlock should be bundled by default')
+-- Foreground detection alone must never seed new installations.
+scene.items={};focused='unknown.exe';assert(select(2,t.detect())==nil)
 focused='test-desktop.exe'
 settings.manual_exe='cs2.exe';settings.manual_folder='CS2';props.apply_rule(props)
 settings.manual_exe='valorant.exe';settings.manual_folder='Valorant';props.apply_rule(props)
@@ -399,7 +401,10 @@ props.refresh(props)
 local has_val={}
 for _,v in ipairs(props.selected_clip.values) do has_val[v]=true end
 assert(not has_val[manual.src] and not has_val[current.src],'deleted clips stayed in selector')
-assert(has_val[missing_blocked.src],'missing blocked clip should stay selectable')
+assert(not has_val[missing_blocked.src],'unavailable clip leaked into the normal selector')
+local found_missing=false
+for _,v in ipairs(props.unavailable_clip.values) do if v==missing_blocked.src then found_missing=true end end
+assert(found_missing,'missing blocked clip should be in unavailable references')
 assert(props.status_info.description:find('Unclassified: 0',1,true) and props.status_info.description:find('Auto-routed (available for renaming): 0',1,true))
 local saved_after=native_json.load(root..'/obs_organizer_state.json')
 local kept_blocked=false
@@ -411,7 +416,7 @@ assert(kept_blocked,'missing blocked clip should be preserved for manual inspect
 table.remove(t.queue)
 -- Do not prune when Base folder itself is missing (disconnected drive protection).
 local gone_clip=write('gone_drive.mp4','pending check')
-table.insert(t.queue,{src=gone_clip,exe='deadlock.exe',phase='auto_routed',month=os.date('%Y-%m'),routing='auto'})
+table.insert(t.queue,{src=gone_clip,exe='example.exe',phase='auto_routed',month=os.date('%Y-%m'),routing='auto'})
 os.remove(gone_clip)
 local prev_base=settings.destination_base_dir
 settings.destination_base_dir=root..'/unmounted_drive';script_update(settings)
@@ -430,6 +435,13 @@ local rapid2=write('rapid.mp4','second rapid');t.enqueue(rapid2);tick_all()
 assert(read(t.queue[#t.queue-1].src)=='first rapid' and read(t.queue[#t.queue].src)=='second rapid')
 assert(t.queue[#t.queue].src:find(' (1)',1,true))
 
+dofile('tests/test_v24.lua')({
+    o=o,settings=settings,root=root,scene=scene,write=write,read=read,tick=tick_all,capture=capture,
+    get=function() return OBS_ORGANIZER_TEST end,
+    focus=function(exe,path,full) focused,focused_path,fullscreen=exe,path,full end,
+    reload=function() script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
+    fail=function(value) datafail=value end, runner=ffi.string(pathbuf),event=event
+})
 settings.game_rules_v2='invalid';script_update(settings)
 p=write('invalid.mp4','keep');t.enqueue(p);tick_all();assert(read(p)=='keep')
 script_unload()

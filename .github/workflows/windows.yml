@@ -1,0 +1,34 @@
+name: ReplayRoute on Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify and extract OBS Studio 32.0.4
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $archive = Join-Path $env:RUNNER_TEMP 'obs.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'obs'
+          Invoke-WebRequest 'https://github.com/obsproject/obs-studio/releases/download/32.0.4/OBS-Studio-32.0.4-Windows-x64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne 'fd367a7f156319426f1a600720c1288ad0011da168dff41e0f94dbb18cc1dc0f') {
+            throw 'OBS archive digest mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dir
+          "OBS_BIN=$dir/bin/64bit" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run Windows file, recovery and simulated OBS event tests
+        run: python tests/run_lua.py
+        env:
+          RR_BENCHMARK: '1'
+      - name: Check real OBS Lua settings and property bindings
+        run: python tests/run_lua.py tests/test_bindings.lua
