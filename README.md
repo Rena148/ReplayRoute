@@ -19,7 +19,7 @@
   </p>
   <p>
     <a href="https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua"><img alt="Download obs_replay_organizer.lua" src="https://img.shields.io/badge/Download-obs__replay__organizer.lua-2563eb?style=for-the-badge&logo=lua&logoColor=white" height="40"></a>
-    <a href="https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip"><img alt="Download Source ZIP" src="https://img.shields.io/badge/Source_Archive-.zip-334155?style=for-the-badge" height="40"></a>
+    <a href="https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip"><img alt="Download Source ZIP" src="https://img.shields.io/badge/Source_Archive-.zip-334155?style=for-the-badge" height="40"></a>
   </p>
   <p>
     <sub>Only <code>obs_replay_organizer.lua</code> is needed to run inside OBS Studio · <a href="#releases--download">All releases &amp; direct files</a></sub>
@@ -67,7 +67,7 @@ ReplayRoute does not require an installer. **`obs_replay_organizer.lua` is the o
 | Download option | What you get | Link |
 |---|---|---|
 | **Standalone script (Recommended)** | Single `obs_replay_organizer.lua` file for OBS (1-click direct download from Releases) | [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) · [View source](https://github.com/Rena148/ReplayRoute/blob/main/obs_replay_organizer.lua) |
-| **Full source archive (`.zip`)** | Complete `v2.4.0` repository including guides and LuaJIT tests | [`ReplayRoute-main.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip) |
+| **Full source archive (`.zip`)** | Complete `v2.4.0` repository including guides and LuaJIT tests | [`ReplayRoute-2.4.0.zip`](https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip) |
 | **Releases & older versions** | Tagged versions, release notes, and full version history | [GitHub Releases](https://github.com/Rena148/ReplayRoute/releases) · [Tags](https://github.com/Rena148/ReplayRoute/tags) · [Changelog](CHANGELOG.md) |
 
 ### What’s new · 2.4.0
@@ -79,7 +79,7 @@ ReplayRoute does not require an installer. **`obs_replay_organizer.lua` is the o
 
 ## Quick start
 
-1. Download [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) (or download and extract [`ReplayRoute-main.zip`](https://github.com/Rena148/ReplayRoute/archive/refs/heads/main.zip)) to a permanent writable folder on your PC.
+1. Download [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) (or download and extract [`ReplayRoute-2.4.0.zip`](https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip)) to a permanent writable folder on your PC.
 2. Open **OBS → Tools → Scripts → `+`** and load `obs_replay_organizer.lua`.
 3. Leave **Base folder** empty to follow OBS, or choose a local directory on the same volume.
 4. Enable and configure Replay Buffer in **OBS → Settings → Output**, and bind a hotkey to save replays.

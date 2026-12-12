@@ -789,6 +789,13 @@ function rr.last()
         if row.undo_from and row.undo_from~='' and row.signature and row.signature~='' then return row end
     end
 end
+-- An undo receipt can outlive its video. Keep recovery data intact while
+-- offering controls only for a current, verifiable file.
+function rr.last_available()
+    local row=rr.last()
+    if row and (row.phase=='done' or row.phase=='auto_routed' or row.phase=='unclassified' or row.phase=='review')
+        and rr.local_path(row.src) and rr.identity(row.src)==row.signature then return row end
+end
 local function complete(item)
     if key(item.src)~=key(item.dst) then
         for _,row in ipairs(queue) do
@@ -1309,12 +1316,14 @@ local function apply_editor(s,exe,folder)
     script_update(s)
     return true
 end
-function rr.actions(p)
+function rr.actions(p,advanced)
     local blocked=false
     for _,item in ipairs(queue) do if (item.phase=='blocked' and not rr.unavailable(item)) or item.phase=='undoing' then blocked=true;break end end
     obs.obs_property_set_visible(obs.obs_properties_get(p,'retry_blocked'),blocked)
     obs.obs_property_set_visible(obs.obs_properties_get(p,'use_obs'),not rr.auto)
-    local row=rr.last()
+    local row=advanced and rr.last_available()
+    obs.obs_property_set_visible(obs.obs_properties_get(p,'last_clip'),not not row)
+    obs.obs_property_set_visible(obs.obs_properties_get(p,'undo'),not not (row and rr.local_path(row.undo_from) and not exists(row.undo_from)))
     obs.obs_property_set_description(obs.obs_properties_get(p,'undo'),tr('Undo last move','Deshacer último movimiento')..
         (row and ' · '..get_filename_from_path(row.src) or ''))
 end
@@ -1323,7 +1332,7 @@ local function refresh_ui(p)
     prune_missing_clips()
     obs.obs_property_set_description(obs.obs_properties_get(p,'status_info'),report())
     fill_selector(p,settings_ref and obs.obs_data_get_bool(settings_ref,'show_options'))
-    rr.actions(p)
+    rr.actions(p,settings_ref and obs.obs_data_get_bool(settings_ref,'show_options'))
     return true
 end
 function script_description()
@@ -1540,8 +1549,8 @@ function script_properties()
         rr.undo();return refresh_ui(props)
     end)
     obs.obs_properties_add_button(p,'last_clip',tr('Select last moved clip','Seleccionar último clip movido'),function(props)
-        local row=rr.last()
-        if row and row.phase~='undoing' and not rr.offline(row.src) then
+        local row=rr.last_available()
+        if row then
             if row.phase=='done' then
                 row.phase='review'
                 if not persist() then row.phase='done';return refresh_ui(props) end
@@ -1595,7 +1604,7 @@ function script_properties()
         end
         if visible then prune_missing_clips() end
         fill_selector(props,visible)
-        rr.actions(props)
+        rr.actions(props,visible)
         obs.obs_property_set_description(obs.obs_properties_get(props,'status_info'),report())
         return true
     end
