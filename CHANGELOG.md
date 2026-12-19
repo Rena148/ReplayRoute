@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0
+
+- Track clip identity from the first save event. Recheck it before moves, retries and reclassification. Detect a new recording at a reused path independently of the prior game.
+- Preserve the original filename template, date and sequence. Optionally update the game name on reclassification.
+- Preview rule changes with conflicts and sample destinations. Choose tracked clips or future clips only. Undo individual moves or batches across restarts, with up to 20 operations.
+- Add three customizable category hotkeys, a detection hotkey, session folders, filename and folder previews, optional Windows notifications and named profiles.
+- Look up local Steam and Epic titles in a bounded background scan. Support app exclusions, source details and display matching.
+- Add bilingual sections, game search, clip filters and last-folder access inside OBS.
+- Journal individual move intents for large queues. Keep the v2 state format and read 2.4 settings.
+- Add an optional bilingual Python desktop library for statistics, searching and moving older clips with preview, protected paths and independent undo.
+- Generate the standalone Lua script from src/ with build.py. Extend native and simulated tests and add an opt-in portable OBS 33 smoke test.
+
 ## 2.4.0 — 2026-12-12
 
 - Start with an empty game list and automatic routing. Group unavailable references separately and support individual removal or confirmed cleanup without deleting videos.

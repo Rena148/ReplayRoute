@@ -1,105 +1,130 @@
-# ReplayRoute user guide
+# ReplayRoute 3.0.0 user guide
 
 [English](#loading-or-upgrading) · [Español](GUIDE.es.md)
 
 ## Loading or upgrading
 
-In **OBS → Tools → Scripts**, add `obs_replay_organizer.lua` or select the existing script and click **Reload**. The description should show **ReplayRoute 2.4.0**.
+1. Save `obs_replay_organizer.lua` in a permanent, writable folder. This is the only file OBS Studio needs on 64-bit Windows.
+2. Open **OBS → Tools → Scripts**, click **+** and select the file. Check that the description shows **ReplayRoute 3.0.0**. Load only one copy.
+3. Enable **Replay Buffer** under **Settings → Output** and bind **Save Replay** under **Settings → Hotkeys**. Start the buffer.
+4. Leave **Base folder** empty to follow each clip's original recording folder. For example, `C:\Videos\Replay.mkv` can become `C:\Videos\Rocket League\Replay.mkv`. A custom destination must be on the same local volume. **Use OBS recording folder** clears the override.
+5. Save a replay in the game. Click **Refresh status** and, if available, **Open last clip folder** to check the video.
 
-Keep the script filename and location when upgrading. Choose a writable folder. Ambiguous clips go to `Unclassified` by default.
+**Upgrading from 2.x?** Export your settings if your version supports it, then close OBS. Back up the script, `obs_organizer_state.json` and its `.bak` file if present. Replace just the Lua file at the same path under the same name. ReplayRoute 3.0.0 accepts version 2 queues and settings exported by 2.4.0. Older records may lack a filename template or undo information. Before downgrading, check pending operations and keep a copy of the current state. Restoring an earlier JSON file does not restore video locations.
 
-## New in 2.4.0
+## New in 3.0.0
 
-### Automatic routing and diagnostics
+Enable **Manage games and settings** and choose a **Section**. You can [save highlights](#shortcuts-and-alerts), [organize by session](#filenames-and-folders), [check game detection](#games-and-detection) and [review or undo moves](#clips-and-undo). The [optional library](#optional-library) helps organize older recordings outside OBS.
 
-Leave **Base folder** empty to follow OBS. If OBS writes `C:\Videos\Replay.mkv`, a Rocket League replay can land in `C:\Videos\Rocket League\Replay.mkv`. Each entry follows its original recording directory across profile switches. Choose a custom local folder on the same volume to override this. **Use OBS recording folder** clears the override. Upgrades preserve explicitly saved paths.
+## Shortcuts and alerts
 
-**Test detection** previews the executable, detection reason and destination without creating folders or moving files. It checks volume compatibility. Write permissions are tested during a move. **Retry blocked clips** queues blocked operations without applying a rule draft. Disconnecting a drive keeps its tracking records. Cleanup requires a confirmed missing file and an accessible parent directory.
+- Customize the three default categories, `Highlights`, `Funny` and `Edit`. Reload the script to update their names under **Settings → Hotkeys**.
+- Search for **ReplayRoute** and assign a different key to each action. For example, you could use F8 for the normal OBS save, F9 for highlights, F10 for funny moments and F11 for editing. You choose the keys.
+- A category hotkey already asks OBS to save a replay. Wait for it to finish before saving another. The category applies to the next save event for up to 15 seconds. Avoid pressing two save shortcuts at the same time.
+- The **Test detection** hotkey logs the source, executable, reason and sample destination when available. Try it in the game and check **Script Log**. The test creates no folders or videos.
+- Under **Notifications**, choose **Silent** (default), **Sound**, **Windows notification** or **Errors only**. Windows controls whether visual notifications appear. They may be visible in Display Capture. Choose sound or silence to avoid this.
+- **Auto-start Replay Buffer** asks OBS to enable it on startup. Configure output first and verify that the buffer actually starts.
 
-### Disconnected drives
+## Filenames and folders
 
-**Drive offline** identifies the missing volume and its clip count. Open **Manage games and settings → Unavailable clips** to review the paths. These references stay out of the normal clip picker and retries until their source is available. Reconnect the drive using its previous letter, click **Refresh status** and then **Retry blocked clips** if needed.
+Leave both templates empty to keep the OBS filename and organize clips by game. You can enable **Year-month subfolders** when the folder template is empty.
 
-**Remove from history** forgets the selected reference. **Clear unavailable clips** requires a second click to confirm. A changed list requires a fresh confirmation. Both actions leave video files intact. Interrupted moves retain their recovery records.
+| Field | Example | Available variables |
+|---|---|---|
+| Folder template | `{game}/{category}/{date}` | `{game}`, `{category}`, `{date}`, `{year}`, `{month}`, `{session}` |
+| Filename template | `{game} - Clip {number}` | `{game}`, `{category}`, `{date}`, `{time}`, `{session}`, `{original}`, `{number}` |
 
-### Game names and Display Capture
+These examples could produce `Rocket League\Highlights\2026-12-19\Rocket League - Clip 007.mkv`. The live preview shows a sample. The final name keeps the original extension and gains a numbered suffix if needed.
 
-Rules and matching existing folders take priority. For newly discovered games, ReplayRoute checks local version metadata when the executable is in the foreground and accepts titles consistent with the game. It recognizes internal names such as `r5apex.exe` and `DungeonCrawler.exe`, falling back to a cleaned executable name. A successful move saves the mapping.
+- Separate up to six folder levels with `/` and include `{game}`. If you omit `{category}`, category hotkeys add a subfolder. If you include it, regular saves use `Normal`.
+- `{original}` excludes the extension. Date and time are local. All games share one counter.
+- `{session}` uses the first clip's date, time and number. A new session starts when you save a different game, reach the **Session break** between saves (30 minutes by default, adjustable from 1 to 1,440), restart the buffer, switch OBS profiles or reload the script.
+- **Update game in filename when reclassifying** is enabled by default. If the original template contained `{game}`, `Unclassified - 007.mkv` can become `Rocket League - 007.mkv` with the original date and counter intact. Disable it to keep the current filename.
 
-**Display Capture (experimental)** is off by default. Discovery requires a visible display source, a foreground window covering its monitor and a recognized game or library path. Common desktop apps are excluded. The active window can belong to another monitor. Clicking the test button may focus OBS, so verify with a replay hotkey in the game.
+## Games and detection
 
-### Filenames, corrections and preferences
+ReplayRoute checks visible sources in the program scene, including groups and nested scenes. **Game Capture** can identify new games. **Window Capture** recognizes registered ones. After Alt-Tab, ReplayRoute remembers the last confirmed game on that source for up to 45 seconds while it remains open. Changing the scene or hiding the source clears that memory.
 
-- Leave **Filename template** empty to keep the OBS name. Try `{game} - {date} {time}` or `{game} - Clip {number}`. Use `{original}` for the original stem. Dates and times are local. The counter is global. Names are set when new clips enter the queue. Extensions are preserved and duplicates get numbered suffixes.
-- Under **Manage games and settings**, use **Select last moved clip** to reclassify a completed clip. **Undo last move** restores the preceding path, including across restarts. It verifies file identity, size and timestamps and stops if the file changed or the original path is occupied. Learned rules remain intact. Moves made before 2.4.0 have no undo identifier.
-- **Language** follows OBS or explicitly selects English or Spanish. Reopen Scripts to refresh all labels.
-- **Export settings** writes `ReplayRoute-settings.json` in the settings folder or beside the script if blank. **Import and replace settings** replaces saved preferences and rules. Export current preferences first if you want to restore them later. Check personalized paths after switching PCs. The queue, history, counter and video files stay separate.
-- Automatic tracking keeps up to 500 recent clips and protects inaccessible entries. Older accessible receipts become completed as more automatic clips arrive. Videos stay in place. Unresolved entries are never capped.
+Saved rules take priority. **Auto-create game folders** reuses a uniquely matching folder and consults local titles, executable metadata and known aliases as needed. It falls back to a cleaned executable name. A successful first move saves the rule.
 
-## Rules and reclassification
+- **Use local Steam and Epic titles** reads local manifests in batches when the script loads. Click **Refresh local libraries** after installing a game. The in-memory index uses installation paths and leaves saved rules unchanged.
+- Under **Ignore apps**, enter names such as `discord.exe, chrome.exe`. Excluded or ambiguous captures go to the **Unclassified folder** (default `Unclassified`). The replay is preserved.
+- **Display Capture (experimental)** can discover fullscreen games in recognized libraries. The active window must match [the display identified by OBS](https://github.com/obsproject/obs-studio/blob/master/plugins/win-capture/duplicator-monitor-capture.c). Use the test hotkey to keep the game in front.
 
-### Automatic folders for unknown games
+## Clips and undo
 
-The **Auto-create game folders** setting defaults to enabled. Open a game with a visible Game Capture source and save a replay. If OBS identifies `newgame.exe`, ReplayRoute strips common technical suffixes (`-win64-shipping`, `_dx12`, etc.), reuses a uniquely matching subfolder already in **Base folder** if one exists, or creates a new folder from the cleaned name, then adds the rule to your game list after the move succeeds. An explicit rule supplies your preferred folder name.
+### Correct one clip
 
-An unknown foreground window or ordinary Window Capture cannot register a new game. Conflicting captures and unsafe executable names go to your unclassified folder. Automatic folder names are limited to 120 bytes.
+Filter by **Status**, date (`YYYY-MM-DD` or `YYYY-MM`), filename, game, category or source. The list shows 50 clips per page, newest first. Select a clip to see its path and routing reason. Enter a **Folder** and click **Assign to selected clip**. You can also use **Select last moved clip** to review the latest completed file.
 
-Open **Manage games and settings** to change rules or reclassify a clip. Tracked clips remain available across reloads. To see games learned while the Scripts window is open, click **Refresh status**. If you are editing the list, apply your draft first. ReplayRoute merges newly learned games with your edits.
+### Preview rule changes
 
-Each rule maps a process executable to a single folder name:
+For one game, enter **Executable** and **Folder** and click **Save rule and reclassify**. To edit multiple rules, open **Games and detection**, search for a rule or edit **Game list**, then click **Apply game list and retry**. Use one line per executable.
 
 ```text
-newgame.exe = My Game
+rocketleague.exe = Rocket League
+cs2.exe = Counter-Strike 2
 ```
 
-Use **Executable** and **Folder**, then **Save rule and reclassify**. To edit multiple mappings, change **Game list** and click **Apply game list and retry**. Both actions validate the draft before applying it. Until then, incoming clips use the saved rules. Invalid or duplicate entries leave those rules in place. Reloading the script discards unapplied edits. Empty game subfolders left behind inside **Base folder** after reclassifying clips are removed automatically (your original clips folder and unclassified folder are never removed).
+Duplicate or invalid entries prevent the draft from being saved. If clips are affected, check the planned moves, unavailable files, name conflicts and up to three example paths. Picker filters do not limit which clips a rule affects.
 
-Select a clip to fill in its executable when available. Enter a folder and click **Assign to selected clip** to move only that clip. The selector shows 50 entries per page, newest first. Use its page button to reach older clips.
+| Action | Result |
+|---|---|
+| **Apply to tracked clips** | Saves rules and queues applicable reclassifications. |
+| **Future clips only** | Saves rules and leaves existing clips in place for that change. |
+| **Cancel preview** | Keeps the saved rules and lets you edit the draft. |
 
-If you manually delete tracked `unclassified` or `auto_routed` clips from disk, ReplayRoute automatically removes them from **Clip to reclassify** and status counters when you open **Scripts**, expand **Manage games and settings**, click **Refresh status**, or click **Apply game list and retry** (as long as **Base folder** is accessible).
+Review the preview again if the set of clips changes. **Finish tracking** leaves automatically routed clips from previous months in place and excludes them from future rule-based reclassification.
 
-Click **Apply game list and retry** after correcting a destination, permission, or rule.
+### Restore earlier locations
 
-## Game detection
+**Undo last move** restores one file. For a batch, pick one of up to 20 **Recent operations** and click **Undo selected operation**. If a clip has moved several times, undo its latest move first. Rules stay in place.
 
-ReplayRoute checks visible Game Capture and Window Capture sources in the program scene, including groups and nested scenes. A live Game Capture hook identifies the executable even in fullscreen mode. A live Window Capture can identify a game already on your list. If two visible captures identify different games, the clip goes to your unclassified folder.
+ReplayRoute verifies the files and checks that the previous paths are free before starting. It moves one clip at a time. A later lock can pause part of a batch. Resolve the issue and click **Retry blocked clips**.
 
-If Game Capture releases the game during Alt-Tab, ReplayRoute remembers the last confirmed executable on that source for 45 seconds. It checks the Windows process list only when a saved replay needs that fallback. Changing the program scene or hiding the source clears its remembered game. With no live hook, a specific-window Game Capture setting still supplies a candidate, even on sources without hook information. A disagreement with another candidate or a known foreground game leaves the clip unclassified. A known foreground game can identify a clip when there is no capture candidate.
+## Profiles and language
 
-The game list starts empty. A successful move for a newly detected game saves its first rule.
+Enter a **Profile name** and click **Save or replace profile**. To restore it, enter the same name and click **Load profile**. The file is `ReplayRoute-profile-Name.json`. **Export settings** writes `ReplayRoute-settings.json`. Both use **Settings folder** or the script folder if left blank.
 
-## File protection
+Loading a profile or importing settings replaces preferences and rules. Export your current settings first if you want to restore them. The queue, history, counter, OBS hotkey assignments and videos stay separate. Reopen **Scripts** after changing **Language**.
 
-The native move never allows replacement of an existing destination. Numbered suffixes resolve collisions; the move call itself rejects replacement if another file appears after the name check.
+## Diagnostics and recovery
 
-The queue records intent before moving. An interruption after the rename can be reconciled on reload. Pending entries live in `obs_organizer_state.json`, with `.bak` backup, beside the script. Keep these files when updating or relocating the installation.
+Click **Refresh status** for counters. **Diagnostics** shows local titles and recent events. History holds up to 80 messages. ReplayRoute tracks up to 500 recent automatic clips with exceptions for inaccessible files. Unresolved clips stay in the queue.
 
-Occupied files receive at most six attempts with increasing delays. Permanent errors remain blocked for review. ReplayRoute checks the source and destination volume before renaming the file, including mount points within a drive letter.
+| Situation | What to do |
+|---|---|
+| File in use | Allow up to six attempts with increasing delays. Release the file and click **Retry blocked clips**. |
+| Source changed | Check the video. When OBS saves a new replay at a reused path, ReplayRoute detects the game again for that file. |
+| Drive offline | Reconnect it under the same letter and refresh. Check **Clips and undo → Unavailable clips**. Removing references leaves videos intact. Clearing the group requires confirmation. |
+| Queue save error | Check permissions and free space beside the script. Moves pause. Preserve both the JSON and its backup if neither can be read. |
 
-If queue persistence fails, moves pause. If both queue files are unreadable, they are preserved for investigation instead of overwritten. Repair the state and reload the script.
+The script records each move before executing it so interrupted moves can be reconciled on reload. For queues of 1,000 or more entries, a temporary `obs_organizer_state.json.intent` file may appear. If it remains after a crash, keep it beside the JSON and its backup. Reopen OBS so ReplayRoute can check the operation before you reorganize the files. Keep independent backups of your important videos.
 
-The queue is not a video backup. It cannot repair a recording OBS never finished, detect every external file modification, or protect against hardware failure.
+## Optional library
 
-## Status and history
+Extract the full ZIP and open `library/replayroute_library.pyw` with Python 3.12 or later and Tcl/Tk on Windows x64. Choose a folder to see statistics and search by game or modification date. Game names come from the first subfolder.
 
-Click **Refresh status** for Replay Buffer state, pending/blocked/unclassified counts, and recent events. **Script Log** also shows session messages. There is no continuous UI-refresh timer.
+To move older recordings, close OBS, select the corresponding `obs_organizer_state.json` and check **Preview**. Protected files stay in place. **Undo batch** has its own history separate from OBS. See the [library guide](../library/README.md#english).
 
-Replay Buffer startup is requested only when enabled, then its state is checked. Enable Replay Buffer and configure encoding in OBS first. Failure messages point to **Settings → Output** and the OBS log.
+## Optional checks
 
-History is capped at 80 messages and completed receipts at 100 entries. Open advanced settings to see recent events. If auto-routed clips from previous calendar months have the folders you want, **Finish tracking** marks them complete. Their files stay where they are and later game renames skip them. This manual action skips the current month, blocked moves and unclassified clips. The action appears when eligible clips exist.
+Try a regular replay, a category replay and a replay within 45 seconds of using Alt-Tab while the game stays open. Check the folders and play the files.
 
-## First-run check
+For development, edit `src/*.lua` and run `python build.py` to generate the single Lua script. With Windows, 64-bit Python and OBS installed, you can test without touching your recordings.
 
-1. Open a game with **Game Capture → Capture any fullscreen application** visible in your program scene.
-2. Save a replay. Check the folder, playback and executable shown under **Refresh status**.
-3. Keep the game running, Alt-Tab to another app and save a second replay within 45 seconds. Check that both clips are in the same game folder.
+```powershell
+python build.py --check
+python tests/run_lua.py
+python tests/run_lua.py tests/test_bindings.lua
+Get-ChildItem tests -Filter 'test_*_v3.lua' | ForEach-Object { python tests/run_lua.py $_.FullName }
+python -m unittest discover -s library
+```
 
-## Rollback
+For a custom OBS installation, set `$env:OBS_BIN` to its `bin\64bit` folder. The tests above use temporary files and simulate OBS events.
 
-Close OBS, restore your backed-up Lua file under its original name, and reopen OBS. Preserve the queue JSON if it contains unresolved clips. Do not run the older PowerShell organizer on the same files simultaneously.
+To test the OBS 33 buffer with a solid-color scene, run `python tests/portable_obs.py`. This opens a temporary copy of OBS with an isolated profile, saves an MKV and checks the destination. Allow enough free space to copy the application files.
 
-## Implementation references
+## OBS references
 
-- [OBS scripting](https://docs.obsproject.com/scripting)
-- [OBS JSON settings API](https://docs.obsproject.com/reference-settings)
-- [OBS Game Capture implementation](https://github.com/obsproject/obs-studio/blob/master/plugins/win-capture/game-capture.c)
+[Scripting and hotkeys](https://docs.obsproject.com/scripting) · [Replay Buffer](https://docs.obsproject.com/reference-frontend-api) · [Portable launch parameters](https://obsproject.com/kb/launch-parameters)

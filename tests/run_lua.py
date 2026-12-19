@@ -27,6 +27,9 @@ with os.add_dll_directory(str(obs_bin)), tempfile.TemporaryDirectory(prefix='obs
     dll.lua_tolstring.restype = ctypes.c_char_p
     dll.lua_close.argtypes = [ctypes.c_void_p]
     filename = sys.argv[1] if len(sys.argv) > 1 else 'tests/test_organizer.lua'
+    if Path(filename).name.endswith('_v3.lua'):
+        os.environ['RR_TEST_CASE'] = filename
+        filename = 'tests/test_organizer.lua'
     state = dll.luaL_newstate()
     if not state:
         raise SystemExit('Unable to allocate Lua state.')
@@ -38,7 +41,7 @@ with os.add_dll_directory(str(obs_bin)), tempfile.TemporaryDirectory(prefix='obs
         if code:
             print(dll.lua_tolstring(state, -1, None).decode('utf-8', errors='replace'), flush=True)
         else:
-            print('PASS', filename, flush=True)
+            print('PASS', os.environ.get('RR_TEST_CASE', filename), flush=True)
     finally:
         dll.lua_close(state)
     if code:

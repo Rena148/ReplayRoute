@@ -9,20 +9,20 @@
   </p>
   <p>
     <b>Save the replay. Keep it organized.</b><br>
-    A lightweight OBS Studio Lua script for <b>64-bit Windows</b> that routes Replay Buffer clips straight into per-game folders — without launching external processes, console windows, or network requests.
+    A lightweight OBS Studio Lua script for <b>64-bit Windows</b> that routes Replay Buffer clips straight into per-game folders and works offline.
   </p>
   <p>
-    <a href="#releases--download"><img alt="Version 2.4.0" src="https://img.shields.io/badge/version-2.4.0-2563eb?style=flat-square"></a>
+    <a href="#releases--download"><img alt="Version 3.0.0" src="https://img.shields.io/badge/version-3.0.0-2563eb?style=flat-square"></a>
     <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Windows_x64-OBS_Studio_(LuaJIT)-1e293b?style=flat-square">
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square"></a>
     <img alt="No telemetry · Offline" src="https://img.shields.io/badge/offline-no_telemetry-16a34a?style=flat-square">
   </p>
   <p>
-    <a href="https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua"><img alt="Download obs_replay_organizer.lua" src="https://img.shields.io/badge/Download-obs__replay__organizer.lua-2563eb?style=for-the-badge&logo=lua&logoColor=white" height="40"></a>
-    <a href="https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip"><img alt="Download Source ZIP" src="https://img.shields.io/badge/Source_Archive-.zip-334155?style=for-the-badge" height="40"></a>
+    <a href="obs_replay_organizer.lua"><img alt="View obs_replay_organizer.lua" src="https://img.shields.io/badge/View-obs__replay__organizer.lua-2563eb?style=for-the-badge&logo=lua&logoColor=white" height="40"></a>
+    <a href="https://github.com/Rena148/ReplayRoute/releases"><img alt="Published releases" src="https://img.shields.io/badge/Published-releases-334155?style=for-the-badge" height="40"></a>
   </p>
   <p>
-    <sub>Only <code>obs_replay_organizer.lua</code> is needed to run inside OBS Studio · <a href="#releases--download">All releases &amp; direct files</a></sub>
+    <sub>Only <code>obs_replay_organizer.lua</code> is needed to run inside OBS Studio · <a href="#releases--download">Releases and packages</a></sub>
   </p>
   <p>
     <a href="#features">Features</a> ·
@@ -35,128 +35,50 @@
   </p>
 </div>
 
-<br>
+## Features
 
-<table>
-  <tr>
-    <td width="25%" valign="top">
-      <h3>🎮 Game Capture aware</h3>
-      Reads the active executable directly from visible Game Capture hooks (including fullscreen) and handles Alt-Tab gaps for up to 45 seconds while the game process is alive.
-    </td>
-    <td width="25%" valign="top">
-      <h3>📁 Smart auto-folders</h3>
-      Strips technical suffixes (such as <code>-Win64-Shipping</code> or <code>_dx12</code>), reuses uniquely matching existing folders inside <b>Base folder</b>, or creates new folders automatically.
-    </td>
-    <td width="25%" valign="top">
-      <h3>🛡️ Crash-safe queue</h3>
-      Tracks moves in a persistent JSON journal, never overwrites existing clips, retries temporary Windows file locks, and blocks slow cross-drive or network copies.
-    </td>
-    <td width="25%" valign="top">
-      <h3>⚙️ Manage inside OBS</h3>
-      Edit <b>Game list</b>, reclassify clips manually, prune empty leftover folders, hide clips already deleted from disk, and archive older months right inside OBS Scripts.
-    </td>
-  </tr>
-</table>
+ReplayRoute 3.0.0 organizes Replay Buffer clips on 64-bit Windows. Start with your normal OBS save hotkey and customize the rest as needed.
 
-<br>
+| Feature | What you can do |
+|---|---|
+| Detection | Recognize games, use local Steam and Epic titles, exclude applications and check the captured monitor. |
+| Shortcuts | Save to three customizable categories or test detection from inside the game. |
+| Organization | Preview filenames and folders, split sessions and enable optional notifications. |
+| Corrections | Search games, filter clips, preview conflicts before applying rules and undo up to 20 operations. |
+| Optional library | Check statistics and organize older recordings with a [local bilingual app](library/README.md#english). |
 
 ## Releases & Download
 
-ReplayRoute does not require an installer. **`obs_replay_organizer.lua` is the only file OBS Studio needs**; documentation and automated tests live in `docs/` and `tests/`.
+OBS only needs the [standalone script for this version](obs_replay_organizer.lua). On GitHub open the file and select **Download raw file**. The full ZIP includes the optional library, guides, tests and development modules.
 
-| Download option | What you get | Link |
-|---|---|---|
-| **Standalone script (Recommended)** | Single `obs_replay_organizer.lua` file for OBS (1-click direct download from Releases) | [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) · [View source](https://github.com/Rena148/ReplayRoute/blob/main/obs_replay_organizer.lua) |
-| **Full source archive (`.zip`)** | Complete `v2.4.0` repository including guides and LuaJIT tests | [`ReplayRoute-2.4.0.zip`](https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip) |
-| **Releases & older versions** | Tagged versions, release notes, and full version history | [GitHub Releases](https://github.com/Rena148/ReplayRoute/releases) · [Tags](https://github.com/Rena148/ReplayRoute/tags) · [Changelog](CHANGELOG.md) |
-
-### What’s new · 2.4.0
-
-- **Automatic setup.** Leave the base folder empty to follow OBS. Your game list builds as you play.
-- **Clip controls.** Test detection, select the last clip, undo its move or customize names with `{game} - {date} {time}`.
-- **Disconnected drives.** Review missing references in **Unavailable clips**. Forget a single entry or confirm a bulk cleanup while keeping your videos intact.
-- **Portable settings.** Choose your language and transfer preferences separately from history. [Read the 2.4.0 guide](docs/GUIDE.md#new-in-240).
+[Published releases](https://github.com/Rena148/ReplayRoute/releases) · [Changelog](CHANGELOG.md) · [3.0.0 guide](docs/GUIDE.md#new-in-300)
 
 ## Quick start
 
-1. Download [`obs_replay_organizer.lua`](https://github.com/Rena148/ReplayRoute/releases/latest/download/obs_replay_organizer.lua) (or download and extract [`ReplayRoute-2.4.0.zip`](https://github.com/Rena148/ReplayRoute/releases/download/v2.4.0/ReplayRoute-2.4.0.zip)) to a permanent writable folder on your PC.
-2. Open **OBS → Tools → Scripts → `+`** and load `obs_replay_organizer.lua`.
-3. Leave **Base folder** empty to follow OBS, or choose a local directory on the same volume.
-4. Enable and configure Replay Buffer in **OBS → Settings → Output**, and bind a hotkey to save replays.
-5. Launch a game with **Game Capture** set to **Capture any fullscreen application** or **Capture specific window**, save a replay, and click **Refresh status** to check the destination.
+1. Place `obs_replay_organizer.lua` in a permanent writable folder. Open **Tools → Scripts → +** in OBS and select the file.
+2. Leave **Base folder** empty to follow each replay's original recording directory. Custom destinations must use the same local volume.
+3. Enable Replay Buffer in **Settings → Output** and assign a save shortcut in **Settings → Hotkeys**. Search for **ReplayRoute** to bind separate category and detection actions.
+4. Start the buffer, save a replay in game and click **Refresh status**. You can open the last clip's folder from the script panel.
 
-> [!NOTE]
-> Keep the filename `obs_replay_organizer.lua` unchanged when upgrading so existing OBS settings and your pending queue carry over cleanly. Load only one copy of the script.
-
-## Features
-
-- **Zero overwrites:** filename collisions automatically receive numbered suffixes (`clip (1).mp4`) and native Win32 moves disallow replacing existing files.
-- **Game-aware routing:** inspects visible OBS capture sources (`Game Capture` and `Window Capture`, including inside groups and nested scenes).
-- **Recoverable moves:** persistent JSON queue (`obs_organizer_state.json` + `.bak`) reconciles moves across OBS restarts.
-- **Bounded retries:** locked files wait with increasing delays up to six attempts before pausing for manual review.
-- **Built-in cleanup:** deleted clips disappear from **Clip to reclassify** when **Base folder** is accessible, and empty leftover folders are removed after reclassifying.
-- **Optional auto-start:** can request Replay Buffer startup when OBS finishes loading.
+When upgrading, close OBS and back up the script, `obs_organizer_state.json`, its `.bak` and any `.intent` file. Replace the script in place. Keep its filename and load only one copy. Version 2 queues and 2.4.0 preferences are supported.
 
 ## Managing games and clips
 
-When **Auto-create game folders** is enabled (default), ReplayRoute inspects the executable from Game Capture, strips common technical suffixes (`-Win64-Shipping`, `_dx12`, etc.), reuses a uniquely matching subfolder already inside **Base folder** (for example `rocketleague.exe` → `Rocket League`), or creates a folder from the cleaned name and remembers the rule after the move succeeds.
+In **Manage games and settings → Filenames and folders**, try `{game}/{category}/{date}` and `{game} - {number}`. Your first highlight could land in `Rocket League/Highlights/2026-12-19/Rocket League - 001.mkv`.
 
-Inside **Manage games and settings**:
+Add rules like `rocketleague.exe = Rocket League` under **Games and detection**. If a change affects earlier clips, review the destinations before choosing **Future clips only** or **Apply to tracked clips**. Use **Clips and undo** to correct one clip, inspect the detection reason and undo operations. [See the guide](docs/GUIDE.md#clips-and-undo).
 
-- **Edit multiple rules at once:** modify **Game list** (`exe = Folder name`, one per line) and click **Apply game list and retry**.
-
-  ```text
-  newgame.exe = My Game
-  anothergame.exe = Another Game
-  ```
-
-- **Rename a game and move tracked clips:** fill in **Executable** and **Folder**, then click **Save rule and reclassify**. Empty automatic subfolders left behind inside **Base folder** are removed automatically.
-- **Reclassify a single clip:** choose an entry in **Clip to reclassify** (newest first, 50 per page; selecting a clip pre-fills its executable when known), enter a **Folder**, and click **Assign to selected clip**.
-- **Archive previous months:** click **Finish tracking … older clips** when available to mark old `auto_routed` clips complete without moving them again.
-- **Sync deleted files:** manually deleted `unclassified` or `auto_routed` clips clear out automatically from **Clip to reclassify** and status counts when you open **Scripts**, expand **Manage games and settings**, click **Refresh status**, or apply rules (while preserving entries whenever **Base folder** is unmounted).
-
-## Updating
-
-Back up your existing `obs_replay_organizer.lua` and `obs_organizer_state.json`. Replace `obs_replay_organizer.lua` in the same folder and click **Reload (`↻`)** in OBS. Existing OBS settings, **Base folder**, and your saved **Game list** remain intact. Do not run another clip-moving script on the same files simultaneously.
+To organize older recordings, open [ReplayRoute Library](library/replayroute_library.pyw) with Python 3.12+ and Tcl/Tk. Link the state file for your installation and close OBS before moving clips. The app protects tracked paths and has its own undo history. [Library guide](library/README.md#english).
 
 ## Behavior and limits
 
-<details>
-<summary>Expand technical details on detection, safety limits, and storage</summary>
-
-- If Game Capture loses its hook on Alt-Tab, ReplayRoute remembers the last confirmed executable on that source for up to 45 seconds in the same scene while the process is running. With no live hook, a specific-window Game Capture target or a recognized foreground game can identify the clip; ambiguous targets route to your unclassified folder.
-- Only new Replay Buffer saves and saved queue entries are processed; ReplayRoute does not scan existing video folders.
-- Moves stay on the same local volume (`MoveFileExW` without `COPY_ALLOWED`). Cross-drive and network targets are blocked instead of performing slow copies on the OBS thread.
-- The queue journal tracks move state, not video integrity, and pauses moves if queue persistence fails.
-- Processing is event-driven with short timers rather than polling; **Refresh status** updates panel counts and history on demand.
-- Runtime state is stored beside the script in `obs_organizer_state.json` and `obs_organizer_state.json.bak` (ignored by Git).
-
-</details>
+- Ambiguous or excluded clips go to `Unclassified`. A confirmed game can be remembered for up to 45 seconds after Alt-Tab in the same scene while the process is running.
+- The script checks file identity before retrying a move and never overwrites a destination. Legacy clips can lack identity or original template data.
+- Batches run one file at a time. A lock can interrupt a batch. Keep disconnected drive references and retry after reconnecting. The journal does not contain video backups.
+- Each category hotkey waits up to 15 seconds for the next OBS save event. Wait for completion before requesting another replay. Visual notifications may appear in Display Capture. The default is silent.
 
 ## Tests
 
-Requirements: **Windows x64**, **64-bit Python**, and **OBS Studio** installed. Python is only required to run the test suite, not to use ReplayRoute.
+Edit modules in `src/` and run `python build.py` to regenerate the standalone script. See the [integration and live Replay Buffer tests](docs/GUIDE.md). Build the release in `dist/` with `python build.py --release`.
 
-```powershell
-python tests/run_lua.py tests/test_organizer.lua
-python tests/run_lua.py tests/test_bindings.lua
-```
-
-For a custom OBS installation path:
-
-```powershell
-$env:OBS_BIN = 'E:\Apps\obs-studio\bin\64bit'
-python tests/run_lua.py tests/test_organizer.lua
-python tests/run_lua.py tests/test_bindings.lua
-```
-
-The suite executes under OBS's bundled LuaJIT and `libobs` using real temporary files, Win32 process snapshots, file lock tests, simulated capture/scene signals, and JSON persistence.
-
-> [!IMPORTANT]
-> Automated tests do not replace real-world validation: test saving a replay inside OBS during live gameplay to confirm behavior on your setup.
-
-## Documentation & License
-
-- [User guide (English)](docs/GUIDE.md) · [Guía de usuario (Español)](docs/GUIDE.es.md)
-- [Changelog](CHANGELOG.md)
-- **License:** [MIT](LICENSE) — Copyright © 2026 Rena148. OBS Studio and LuaJIT are not redistributed and keep their respective licenses. ReplayRoute is an independent script, not an official OBS project.
+[MIT license](LICENSE) · ReplayRoute is independent of OBS Studio.

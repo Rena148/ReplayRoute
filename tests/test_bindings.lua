@@ -24,7 +24,7 @@ function o.timer_add() end
 function o.timer_remove() end
 function o.blog() end
 OBS_ORGANIZER_TEST={foreground=function() return nil end}
-dofile('obs_replay_organizer.lua')
+dofile(os.getenv('RR_SCRIPT') or 'obs_replay_organizer.lua')
 local s=o.obs_data_create()
 script_defaults(s)
 assert(o.obs_data_get_string(s,'game_rules_v2')=='' and o.obs_data_get_string(s,'destination_base_dir')=='')

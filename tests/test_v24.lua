@@ -67,7 +67,7 @@ return function(h)
     assert(t.rr.filename({original='C:\\clips\\movie.mkv',stamp=''},'Foo')=='movie.mkv')
 
     -- Do not discover a game from a hidden display source or a fullscreen browser.
-    local display={name='Desktop',id='monitor_capture'}
+    local display={name='Desktop',id='monitor_capture',settings={monitor_id='TEST_MONITOR'}}
     scene.items={display}
     h.focus('newtitle.exe','C:\\SteamLibrary\\steamapps\\common\\Title\\newtitle.exe',true)
     assert(not select(2,t.detect()))

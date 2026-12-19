@@ -32,3 +32,22 @@ jobs:
           RR_BENCHMARK: '1'
       - name: Check real OBS Lua settings and property bindings
         run: python tests/run_lua.py tests/test_bindings.lua
+      - name: Check standalone Lua and run v3 regressions
+        shell: pwsh
+        run: |
+          python build.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in Get-ChildItem tests -Filter 'test_*_v3.lua') {
+            python tests/run_lua.py $test.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Run optional library tests
+        run: python -m unittest discover -s library -v
+      - name: Package tested script and companion
+        run: python build.py --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReplayRoute-3.0.0
+          path: |
+            dist/obs_replay_organizer.lua
+            dist/ReplayRoute-3.0.0.zip

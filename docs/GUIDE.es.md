@@ -1,105 +1,130 @@
-# Guía de usuario de ReplayRoute
+# Guía de ReplayRoute 3.0.0
 
 [English](GUIDE.md) · [Español](#carga-o-actualización)
 
 ## Carga o actualización
 
-En **OBS → Herramientas → Scripts**, agrega `obs_replay_organizer.lua` o selecciona el script existente y pulsa **Recargar (`↻`)**. La descripción debe mostrar **ReplayRoute 2.4.0**.
+1. Guarda `obs_replay_organizer.lua` en una carpeta fija con permisos de escritura. Es el único archivo que necesita OBS Studio en Windows de 64 bits.
+2. En **OBS → Herramientas → Scripts**, pulsa **+** y elige el archivo. Verifica que aparezca **ReplayRoute 3.0.0**. Carga una sola copia.
+3. Activa el **Búfer de reproducción** en **Ajustes → Salida** y asigna una tecla para guardar el replay en **Ajustes → Atajos**. Inicia el búfer.
+4. Deja **Carpeta base** vacía para seguir la carpeta donde OBS guardó cada clip. Así, `C:\Videos\Replay.mkv` puede terminar en `C:\Videos\Rocket League\Replay.mkv`. Si eliges otra ruta, debe estar en el mismo volumen local. **Usar carpeta de grabación de OBS** elimina esa preferencia.
+5. Guarda un replay dentro del juego. Pulsa **Actualizar estado** y, si está disponible, **Abrir carpeta del último clip** para verificar el video.
 
-Conserva el nombre del archivo y su ubicación al actualizar. Usa una carpeta con permisos de escritura. Los clips ambiguos se guardan en `Unclassified` de forma predeterminada.
+**Si vienes de la versión 2.x**, exporta los ajustes si tu versión lo permite y cierra OBS. Respalda el script, `obs_organizer_state.json` y su `.bak` si existen. Reemplaza solo el Lua en la misma ubicación y con el mismo nombre. La versión 3.0.0 admite la cola de formato 2 y los ajustes exportados por la 2.4.0. Las entradas antiguas pueden carecer de plantilla o datos para deshacer. Antes de volver a una versión anterior, revisa las operaciones pendientes y conserva una copia del estado actual. Restaurar un JSON antiguo no devuelve los videos a su ruta anterior.
 
-## Novedades de la versión 2.4.0
+## Novedades de la versión 3.0.0
 
-### Carpeta automática y diagnóstico
+Activa **Administrar juegos y ajustes** y elige una **Sección**. Puedes [guardar destacados](#atajos-y-avisos), [organizar por sesión](#nombres-y-carpetas), [comprobar la detección](#juegos-y-detección) y [revisar o deshacer movimientos](#clips-y-deshacer). La [biblioteca opcional](#biblioteca-opcional) permite organizar archivos anteriores fuera de OBS.
 
-Deja **Carpeta base** vacía para usar la carpeta donde OBS guarda cada replay. Por ejemplo, si OBS crea `C:\Videos\Replay.mkv`, un clip de Rocket League puede terminar en `C:\Videos\Rocket League\Replay.mkv`. El archivo original de cada entrada determina su ubicación aunque cambies de perfil. Para elegir otra carpeta, selecciona una ruta local en el mismo volumen. **Usar carpeta de grabación de OBS** borra la ruta personalizada. Las rutas guardadas explícitamente se conservan al actualizar.
+## Atajos y avisos
 
-**Probar detección** muestra el ejecutable, el motivo y la ruta prevista sin crear carpetas ni mover clips. Comprueba el volumen, pero los permisos de escritura se comprueban al mover. **Reintentar clips bloqueados** vuelve a poner esos clips en cola sin aplicar el borrador de reglas. Si una unidad se desconecta, se conserva el seguimiento. La limpieza exige que Windows confirme la ausencia del archivo y que la carpeta que lo contenía esté disponible.
+- Personaliza las tres categorías iniciales, `Highlights`, `Funny` y `Edit`. Recarga el script para actualizar sus nombres en **Ajustes → Atajos**.
+- Busca **ReplayRoute** y asigna una tecla distinta a cada acción. Por ejemplo, puedes reservar F8 para el guardado normal de OBS, F9 para destacados, F10 para momentos graciosos y F11 para edición. Las teclas las eliges tú.
+- Un atajo de categoría ya solicita guardar el replay. Espera a que OBS termine antes de guardar otro. La categoría se vincula al siguiente aviso de guardado durante un máximo de 15 segundos. Evita combinar dos atajos de guardado al mismo tiempo.
+- El atajo **Probar detección** registra la fuente, el ejecutable, el motivo y una ruta de ejemplo cuando están disponibles. Úsalo dentro del juego y revisa el registro del script. La prueba no guarda videos ni crea carpetas.
+- En **Avisos**, elige **Silencio** (predeterminado), **Sonido**, **Aviso de Windows** o **Solo errores**. Los avisos visuales dependen de Windows y podrían verse al capturar la pantalla. Para evitarlo, usa sonido o silencio.
+- **Iniciar búfer automáticamente** solicita a OBS que lo active al arrancar. Configura primero la salida y comprueba el estado real del búfer.
 
-### Unidades desconectadas
+## Nombres y carpetas
 
-**Unidad desconectada** indica qué unidad falta y cuántos clips esperan. En **Administrar juegos y ajustes → Clips no disponibles** puedes revisar las rutas. Las entradas quedan fuera de la lista de reclasificación y de los reintentos mientras el origen siga inaccesible. Para recuperarlas, reconecta la unidad con la misma letra, pulsa **Actualizar estado** y, si corresponde, **Reintentar clips bloqueados**.
+Deja ambas plantillas vacías para conservar el nombre de OBS y organizar por juego. Puedes activar **Subcarpetas por año y mes** cuando la plantilla de carpetas está vacía.
 
-**Quitar del historial** olvida la referencia elegida. **Limpiar clips no disponibles** requiere una segunda pulsación para confirmar. Si la lista cambia, revisa el nuevo total antes de confirmar. Ambas acciones conservan los archivos de video. Los movimientos interrumpidos mantienen su registro de recuperación.
+| Campo | Ejemplo | Variables disponibles |
+|---|---|---|
+| Plantilla de carpetas | `{game}/{category}/{date}` | `{game}`, `{category}`, `{date}`, `{year}`, `{month}`, `{session}` |
+| Plantilla de nombre | `{game} - Clip {number}` | `{game}`, `{category}`, `{date}`, `{time}`, `{session}`, `{original}`, `{number}` |
 
-### Nombres y captura de pantalla
+Con esos ajustes, un destacado podría quedar en `Rocket League\Highlights\2026-12-19\Rocket League - Clip 007.mkv`. La vista previa usa un ejemplo. El nombre definitivo conserva la extensión y recibe un sufijo numérico si está ocupado.
 
-Para juegos nuevos tienen prioridad las reglas y las carpetas existentes. Cuando el ejecutable está disponible en primer plano, el script consulta sus metadatos locales y acepta un título coherente con el juego. También reconoce nombres internos como `r5apex.exe` y `DungeonCrawler.exe`. Si nada coincide, utiliza el nombre limpio del ejecutable. El juego queda registrado tras el primer movimiento exitoso.
+- Separa hasta seis niveles con `/` e incluye `{game}`. Si omites `{category}`, los clips guardados con atajo de categoría usan una subcarpeta adicional. Si incluyes la variable, los guardados normales usan `Normal`.
+- `{original}` excluye la extensión. La hora y la fecha son locales. El contador es general para todos los juegos.
+- `{session}` usa la fecha, hora y número del primer clip. Una nueva sesión empieza al guardar otro juego, tras la **Pausa de sesión** entre clips (30 minutos por defecto, de 1 a 1440), al reiniciar el búfer, al cambiar el perfil de OBS o al recargar el script.
+- **Actualizar el juego en el nombre al reclasificar** está activado por defecto. Si la plantilla original contenía `{game}`, `Unclassified - 007.mkv` puede convertirse en `Rocket League - 007.mkv` sin cambiar la fecha ni el contador. Desactívalo para conservar el nombre.
 
-Activa **Captura de pantalla (experimental)** solo si la necesitas. El descubrimiento exige una fuente de pantalla visible, una ventana que cubra el monitor y un juego conocido o una ruta de biblioteca reconocida. Excluye aplicaciones comunes. La ventana activa podría pertenecer a otro monitor. Al pulsar el botón de prueba OBS puede quedar en primer plano, así que verifica también con el atajo del replay dentro del juego.
+## Juegos y detección
 
-### Nombres de archivo, correcciones y ajustes
+ReplayRoute revisa las fuentes visibles de la escena de programa, incluidos grupos y escenas anidadas. **Captura de juego** puede identificar juegos nuevos. **Captura de ventana** reconoce juegos registrados. Tras un Alt-Tab, se recuerda hasta 45 segundos el último juego confirmado en esa fuente mientras siga abierto. Cambiar de escena u ocultar la fuente borra ese recuerdo.
 
-- Deja **Plantilla de nombre** vacía para preservar el nombre de OBS. Prueba `{game} - {date} {time}` o `{game} - Clip {number}`. También puedes incluir `{original}` sin extensión. La fecha y hora son locales, el contador es general y la extensión se conserva. La plantilla se fija al encolar un replay nuevo. Un nombre ocupado recibe un sufijo.
-- En **Administrar juegos y ajustes**, usa **Seleccionar último clip movido** para reclasificarlo. **Deshacer último movimiento** devuelve el archivo a su ruta anterior, incluso después de reiniciar OBS. Comprueba su identidad, tamaño y marcas de tiempo. Si cambió o la ruta original está ocupada, se detiene. Las reglas aprendidas permanecen. Los movimientos anteriores a 2.4.0 carecen de identificador para deshacer.
-- **Idioma** permite seguir a OBS o elegir inglés o español. Reabre Scripts para actualizar todas las etiquetas.
-- **Exportar ajustes** guarda `ReplayRoute-settings.json` en la carpeta de ajustes o junto al script si está vacía. **Importar y reemplazar ajustes** sustituye las preferencias y reglas guardadas. Exporta primero tus preferencias actuales si quieres recuperarlas. Comprueba la ruta personalizada al cambiar de equipo. La cola, el historial, el contador y los videos quedan fuera del archivo.
-- El seguimiento automático conserva hasta 500 clips recientes y protege las entradas inaccesibles. Los anteriores disponibles pasan a completados al recibir más clips automáticos. Esto no borra videos. La cola de clips sin resolver no se recorta.
+Las reglas guardadas tienen prioridad. **Crear carpetas de juegos** reutiliza una carpeta coincidente única y, si hace falta, consulta títulos locales, metadatos y nombres conocidos. Como último recurso limpia sufijos del ejecutable. Guarda la regla tras el primer movimiento correcto.
 
-## Reglas y reclasificación
+- **Usar títulos locales de Steam y Epic** lee por lotes los manifiestos locales al cargar el script. Pulsa **Actualizar bibliotecas locales** tras instalar un juego. El índice usa la ruta de instalación y se mantiene en memoria. No modifica las reglas guardadas.
+- En **Ignorar aplicaciones**, escribe nombres como `discord.exe, chrome.exe`. Una captura excluida o ambigua va a **Carpeta sin clasificar** (por defecto, `Unclassified`). El replay se conserva.
+- **Captura de pantalla (experimental)** permite descubrir juegos a pantalla completa en bibliotecas reconocidas. La ventana activa debe coincidir con [el monitor identificado por OBS](https://github.com/obsproject/obs-studio/blob/master/plugins/win-capture/duplicator-monitor-capture.c). Usa el atajo de prueba para mantener el juego en primer plano.
 
-### Carpetas automáticas para juegos nuevos
+## Clips y deshacer
 
-La opción **Auto-create game folders** viene activada por defecto. Abre un juego con una fuente **Game Capture** visible y guarda un replay. Si OBS identifica `newgame.exe`, ReplayRoute elimina sufijos técnicos comunes (`-win64-shipping`, `_dx12`, etc.), reutiliza una subcarpeta coincidente única si ya existe en **Base folder**, o crea una carpeta nueva con el nombre limpio y añade la regla a tu lista después de mover el clip. Si ya tienes una regla explícita para ese ejecutable, se usa tu carpeta configurada.
+### Corregir un clip
 
-Una ventana desconocida en primer plano o una captura de **Window Capture** normal no registran juegos nuevos automáticamente. Capturas en conflicto o nombres de ejecutable inseguros van a tu carpeta `Unclassified`. Los nombres automáticos están limitados a 120 bytes.
+Filtra por **Estado**, fecha (`AAAA-MM-DD` o `AAAA-MM`), nombre, juego, categoría o fuente. El selector muestra 50 clips por página, del más reciente al más antiguo. Elige uno para ver su ruta y el motivo de la clasificación. Escribe la **Carpeta** y pulsa **Asignar al clip seleccionado**. También puedes usar **Seleccionar último clip movido** para revisar el último archivo completado.
 
-Abre **Manage games and settings** para editar reglas o reclasificar clips. Los clips en seguimiento se conservan entre recargas. Para ver juegos aprendidos mientras la ventana de Scripts estaba abierta, pulsa **Refresh status**. Si estabas editando la lista, aplica primero tu borrador: ReplayRoute combina tus cambios con los juegos aprendidos mientras editabas.
+### Revisar cambios de reglas
 
-Cada regla asocia un ejecutable a un único nombre de carpeta:
+Para cambiar un juego, rellena **Ejecutable** y **Carpeta** y pulsa **Guardar regla y reclasificar**. Para editar varias reglas, abre **Juegos y detección**, busca una regla o edita **Lista de juegos** y pulsa **Aplicar lista y reintentar**. Usa una línea por ejecutable.
 
 ```text
-newgame.exe = My Game
+rocketleague.exe = Rocket League
+cs2.exe = Counter-Strike 2
 ```
 
-Usa **Executable** y **Folder** y pulsa **Save rule and reclassify**. Para modificar varias reglas a la vez, edita **Game list** y pulsa **Apply game list and retry**. Ambas acciones validan el borrador antes de guardarlo; hasta entonces los replays nuevos siguen usando las reglas guardadas. Si hay líneas inválidas o duplicadas, se conservan las reglas anteriores. Al recargar el script se descartan borradores no aplicados. Las subcarpetas vacías que queden dentro de **Base folder** tras reclasificar clips se eliminan automáticamente (tu carpeta original de clips y `Unclassified` nunca se borran).
+Las reglas duplicadas o inválidas impiden guardar el borrador. Si hay clips afectados, revisa los movimientos, archivos no disponibles, conflictos de nombre y hasta tres rutas de ejemplo. Los filtros del selector no limitan el alcance de una regla.
 
-Selecciona un clip en **Clip to reclassify** para autocompletar su ejecutable cuando esté disponible. Escribe una carpeta y pulsa **Assign to selected clip** para mover únicamente ese clip. El selector muestra 50 elementos por página, del más reciente al más antiguo; usa el botón de página para ver clips anteriores.
+| Acción | Resultado |
+|---|---|
+| **Aplicar a clips en seguimiento** | Guarda las reglas y pone en cola las reclasificaciones aplicables. |
+| **Solo clips nuevos** | Guarda las reglas y conserva la ubicación de los clips anteriores para ese cambio. |
+| **Cancelar vista previa** | Conserva las reglas guardadas y permite editar el borrador. |
 
-Si borraste manualmente de tu disco clips en estado `unclassified` o `auto_routed`, ReplayRoute los quita automáticamente de **Clip to reclassify** y del conteo al abrir **Scripts**, expandir **Manage games and settings**, pulsar **Refresh status** o pulsar **Apply game list and retry** (siempre que **Base folder** siga disponible).
+Si cambia el conjunto de clips, vuelve a revisar la vista previa. **Finalizar seguimiento** deja en su sitio los clips automáticos de meses anteriores y los excluye de futuras reclasificaciones por reglas.
 
-Pulsa **Apply game list and retry** después de corregir una ruta, permisos o regla bloqueada.
+### Revertir movimientos
 
-## Detección del juego
+**Deshacer último movimiento** restaura un archivo. Para revertir un lote, elige una de hasta 20 **Operaciones recientes** y pulsa **Deshacer operación seleccionada**. Si un clip se movió varias veces, deshaz primero su movimiento más reciente. Las reglas se conservan.
 
-ReplayRoute revisa las fuentes visibles de **Game Capture** y **Window Capture** en la escena de programa actual, incluidos grupos y escenas anidadas. Un hook activo de Game Capture identifica el ejecutable incluso en pantalla completa. Un Window Capture vivo puede identificar un juego que ya esté en tu lista. Si dos capturas visibles apuntan a juegos distintos, el clip va a `Unclassified`.
+ReplayRoute verifica la identidad de los videos y que las rutas anteriores sigan libres antes de empezar. Los archivos se mueven de uno en uno. Un bloqueo posterior puede dejar parte del lote en pausa. Corrige la causa y pulsa **Reintentar clips bloqueados**.
 
-Si Game Capture pierde el hook al hacer Alt-Tab, ReplayRoute recuerda el último ejecutable confirmado en esa fuente durante 45 segundos. Solo consulta la lista de procesos de Windows cuando un replay guardado necesita usar ese respaldo. Cambiar la escena de programa u ocultar la fuente borra el juego recordado. Sin hook vivo, una captura configurada por ventana específica en Game Capture sigue aportando un candidato incluso en fuentes sin señal de hook. Cualquier desacuerdo entre candidatos o con un juego conocido en primer plano deja el clip sin clasificar. Un juego conocido en primer plano puede identificar el clip cuando no hay otro candidato de captura.
+## Perfiles e idioma
 
-La lista de juegos empieza vacía. El primer movimiento correcto de un juego detectado crea su regla.
+Escribe un **Nombre de perfil** y pulsa **Guardar o reemplazar perfil**. Para recuperarlo, escribe el mismo nombre y pulsa **Cargar perfil**. Se guarda en `ReplayRoute-profile-Nombre.json`. **Exportar ajustes** utiliza `ReplayRoute-settings.json`. Ambos archivos se guardan en **Carpeta de ajustes** o junto al script si está vacía.
 
-## Protección de archivos
+Cargar un perfil o importar ajustes reemplaza preferencias y reglas. Exporta primero las actuales si quieres recuperarlas. La cola, el historial, el contador, los atajos asignados en OBS y los videos quedan fuera. Reabre **Scripts** tras cambiar **Idioma**.
 
-El movimiento nativo nunca permite sobrescribir un archivo ya existente en el destino. Los conflictos de nombre se resuelven añadiendo sufijos numéricos, y la llamada nativa rechaza el reemplazo si aparece otro archivo entre la comprobación y el movimiento.
+## Diagnóstico y recuperación
 
-La cola registra la intención antes de mover, por lo que una interrupción tras renombrar puede reconciliarse al recargar. Las entradas se guardan en `obs_organizer_state.json`, con respaldo `.bak`, junto al script. Conserva estos archivos si actualizas o cambias de carpeta el script.
+Pulsa **Actualizar estado** para ver los contadores. **Diagnóstico** muestra los títulos locales y eventos recientes. El historial conserva hasta 80 mensajes. Se mantienen hasta 500 clips automáticos recientes, con excepciones para archivos inaccesibles. Los clips sin resolver siguen en cola.
 
-Los archivos bloqueados reciben hasta seis reintentos con pausas crecientes. Los errores permanentes quedan en estado `blocked` para revisión manual. Antes de mover, ReplayRoute verifica que origen y destino estén en el mismo volumen local, incluidos puntos de montaje dentro de una misma letra de unidad.
+| Situación | Qué hacer |
+|---|---|
+| Archivo en uso | Espera hasta seis intentos con pausas crecientes. Libera el archivo y pulsa **Reintentar clips bloqueados**. |
+| El origen cambió | Comprueba el video. Si OBS guarda otro replay con la misma ruta, ReplayRoute vuelve a detectar el juego para ese archivo. |
+| Unidad desconectada | Reconéctala con la misma letra y actualiza el estado. Consulta **Clips y deshacer → Clips no disponibles**. Quitar referencias conserva los videos. La limpieza en grupo requiere confirmación. |
+| Error al guardar la cola | Revisa permisos y espacio libre junto al script. Los movimientos se pausan. Conserva el JSON y su copia de respaldo si ambos son ilegibles. |
 
-Si falla el guardado de la cola JSON, los movimientos se pausan. Si tanto el archivo principal como el respaldo quedan ilegibles, se conservan intactos para que puedas inspeccionarlos sin sobrescribirlos. Repara el archivo y recarga el script.
+El script registra cada movimiento antes de ejecutarlo para poder recuperarlo al recargar. A partir de 1.000 entradas en la cola, puede aparecer un archivo temporal `obs_organizer_state.json.intent`. Si lo encuentras tras un cierre inesperado, consérvalo junto al JSON y su respaldo. Vuelve a abrir OBS para que ReplayRoute compruebe la operación antes de reorganizar los archivos. Guarda una copia independiente de tus videos importantes.
 
-La cola no es una copia de seguridad de video: no repara grabaciones inconclusas de OBS, no vigila cada cambio externo en disco ni protege ante fallos de hardware.
+## Biblioteca opcional
 
-## Estado e historial
+Extrae el ZIP completo y abre `library/replayroute_library.pyw` con Python 3.12 o posterior y Tcl/Tk en Windows x64. Elige una carpeta para consultar estadísticas y buscar por juego o fecha de modificación. El juego se deduce de la primera subcarpeta.
 
-Pulsa **Refresh status** para ver el estado del Búfer de reproducción, los contadores (`Pending`, `Blocked`, `Unclassified`, `Auto-routed`) y los eventos recientes. **Script Log** también muestra los mensajes de la sesión. No hay temporizadores continuos refrescando la interfaz en segundo plano.
+Para mover grabaciones antiguas, cierra OBS, selecciona el `obs_organizer_state.json` correspondiente y revisa **Vista previa**. Los archivos protegidos permanecen en su sitio. **Deshacer lote** usa un historial independiente del script. Consulta la [guía de la biblioteca](../library/README.md#español).
 
-El inicio automático del Búfer de reproducción solo se solicita cuando está activado en opciones, comprobando después su estado real. Activa y configura primero el Búfer de reproducción en **OBS → Ajustes → Salida**.
+## Comprobación opcional
 
-El historial conserva hasta 80 mensajes y 100 registros completados recientes. Abre **Manage games and settings** para consultar el historial reciente. Si los clips auto-clasificados de meses anteriores ya están en su carpeta final, usa **Finish tracking** para marcarlos como completados sin mover archivos y evitar que futuros renombrados de reglas los muevan. Esta acción manual omite los clips del mes actual, los bloqueados y los no clasificados.
+Prueba un replay normal, otro con categoría y uno tras hacer Alt-Tab durante menos de 45 segundos con el juego abierto. Verifica las carpetas y reproduce los archivos.
 
-## Comprobación inicial
+Para desarrollar, edita `src/*.lua` y ejecuta `python build.py` para generar el Lua único. Con Windows, Python de 64 bits y OBS instalado, puedes probar sin tocar tus grabaciones.
 
-1. Abre un juego con **Game Capture → Capturar cualquier aplicación a pantalla completa** visible en tu escena activa.
-2. Guarda un replay y comprueba la carpeta, reproducción y ejecutable mostrados con **Refresh status**.
-3. Con el juego aún abierto, haz Alt-Tab a otra ventana y guarda un segundo replay dentro de los primeros 45 segundos; confirma que ambos clips terminan en la carpeta del mismo juego.
+```powershell
+python build.py --check
+python tests/run_lua.py
+python tests/run_lua.py tests/test_bindings.lua
+Get-ChildItem tests -Filter 'test_*_v3.lua' | ForEach-Object { python tests/run_lua.py $_.FullName }
+python -m unittest discover -s library
+```
 
-## Cómo revertir una actualización
+Si OBS está en otra ruta, define `$env:OBS_BIN` con la carpeta `bin\64bit` de tu instalación. Las pruebas anteriores usan archivos temporales y simulan los eventos de OBS.
 
-Cierra OBS, restaura tu copia de respaldo de `obs_replay_organizer.lua` con su nombre original y vuelve a abrir OBS. Conserva `obs_organizer_state.json` si aún tiene clips pendientes o sin resolver. No uses el script antiguo de PowerShell al mismo tiempo sobre los mismos clips.
+Para probar el búfer de OBS 33 con una escena de color, ejecuta `python tests/portable_obs.py`. Esta prueba abre una copia temporal de OBS con un perfil aislado, guarda un MKV y verifica la ruta. Necesitas espacio libre para copiar los archivos de la aplicación.
 
-## Referencias de implementación
+## Referencias de OBS
 
-- [OBS scripting](https://docs.obsproject.com/scripting)
-- [OBS JSON settings API](https://docs.obsproject.com/reference-settings)
-- [OBS Game Capture implementation](https://github.com/obsproject/obs-studio/blob/master/plugins/win-capture/game-capture.c)
+[Scripts y atajos](https://docs.obsproject.com/scripting) · [Búfer de reproducción](https://docs.obsproject.com/reference-frontend-api) · [Parámetros de inicio para el modo portátil](https://obsproject.com/kb/launch-parameters)

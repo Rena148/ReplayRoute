@@ -95,10 +95,11 @@ function o.obs_properties_add_button(p,k,label,cb)
  p[k]=button;return button
 end
 function script_path() return root..'/' end
-local script='obs_replay_organizer.lua'
+local script=os.getenv('RR_SCRIPT') or 'obs_replay_organizer.lua'
+local focus_monitor
 local focused,focused_path,fullscreen='test-desktop.exe',nil,false
 local function load_router()
- OBS_ORGANIZER_TEST={foreground=function() return focused,focused_path,fullscreen end}
+ OBS_ORGANIZER_TEST={foreground=function() return focused,focused_path,fullscreen,focus_monitor or 'TEST_MONITOR' end}
  assert(loadfile(script))()
 end
 load_router()
@@ -126,6 +127,18 @@ end
 local function read(p) local f=io.open(p,'rb'); if not f then return nil end; local s=f:read('*a');f:close();return s end
 local function tick_all()
  for n=1,20 do for _,q in ipairs(t.queue) do q.next=0 end; t.tick() end
+end
+if os.getenv('RR_TEST_CASE') then
+ local h={o=o,settings=settings,root=root,scene=scene,write=write,read=read,tick=tick_all,capture=capture,
+    timers=timers, get=function() return OBS_ORGANIZER_TEST end,
+    focus=function(exe,path,full,monitor) focused,focused_path,fullscreen,focus_monitor=exe,path,full,monitor end,
+    reload=function() script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
+    fail=function(value) datafail=value end,advance=function(secs) now=now+secs*1000000000 end,
+    event=function(kind) for f in pairs(callbacks) do f(kind) end end}
+ dofile(os.getenv('RR_TEST_CASE'))(h)
+ script_unload()
+ assert(refs==0 and outstanding==0 and not next(core_signals) and not next(timers),'OBS resource leak')
+ return
 end
 local p=write('one.mp4','original')
 t.enqueue(p); t.enqueue(p); assert(#t.queue==1,'duplicate enqueue')
@@ -278,6 +291,8 @@ assert(settings.game_rules_v2:find('unseen.exe = unseen',1,true),'lost new game 
 settings.game_rules_editor=settings.game_rules_editor:gsub('unseen%.exe = unseen','unseen.exe = Real Name')
 script_update(settings);tick_all();assert(first.phase=='auto_routed')
 props.retry(props);tick_all()
+assert(first.phase=='auto_routed' and read(first.src)=='first full-screen replay','preview moved the clip')
+props.rr_apply_all(props);tick_all()
 assert(first.phase=='done' and first.src:find('\\Real Name\\',1,true) and read(first.src)=='first full-screen replay')
 
 -- Native process enumeration: the test host really is running; the synthetic
