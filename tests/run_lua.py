@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 import tempfile
 
+sys.stdout.reconfigure(encoding='utf-8')
+
 if os.name != 'nt' or ctypes.sizeof(ctypes.c_void_p) != 8:
     raise SystemExit('These integration tests require 64-bit Python on Windows.')
 
