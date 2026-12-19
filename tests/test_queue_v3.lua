@@ -128,7 +128,7 @@ return function(h)
     local from_a,from_b=a.src,b.src
     local rules=first..'\nbatchgame.exe = Batch'
     local preview=t.rr.preview_rules(assert(t.parse_rules(rules)))
-    assert(preview.count==2 and preview.conflicts==1 and preview.unavailable==0)
+    assert(preview.count==2 and preview.conflicts==1 and preview.unavailable==0, preview.text..' | '..tostring(a.file_id==t.rr.identity(a.src))..' / '..tostring(b.file_id==t.rr.identity(b.src))..' | '..a.name_template..' | '..tostring(t.rr.rename_on_change))
     assert(#preview.examples==2 and preview.text:find('Batch',1,true))
     assert(not exists(h.root..'/dest/Batch'))
     assert(h.read(from_a)=='first' and h.read(from_b)=='second')
