@@ -82,7 +82,7 @@ local function recover_intent(compacted)
                 if key(item.src)==key(dst) or (rr.local_path(item.src) and rr.identity(item.src)==id) then return true end
                 if key(item.src)==key(src) and (item.phase=='blocked' or item.phase=='pending' or item.phase=='moving') then
                     -- A restored backup can have the same rows and a different file ID.
-                    if rr.gone(src) and rr.local_path(dst) and rr.identity(dst)==id then
+                    if rr.gone(src) and rr.local_path(dst) and rr.after_rename(id,rr.identity(dst)) then
                         item.dst=dst;item.phase='moving';item.next=0
                     end
                     return true

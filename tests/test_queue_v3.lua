@@ -1,6 +1,10 @@
 -- Real Windows files, OBS LuaJIT and JSON. Only frontend events are simulated.
 return function(h)
     local t,s=h.get(),h.settings
+    local before='1:2:3:4:5:6:7:8:9'
+    assert(t.rr.after_rename(before,'1:2:3:0:0:6:7:8:9'))
+    assert(not t.rr.after_rename(before,'1:2:4:0:0:6:7:8:9'))
+    assert(not t.rr.after_rename(before,'1:2:3:0:0:6:7:8:0'))
     local ffi=require('ffi')
     local k=ffi.load('kernel32')
     local function wide(path)
@@ -128,7 +132,8 @@ return function(h)
     local from_a,from_b=a.src,b.src
     local rules=first..'\nbatchgame.exe = Batch'
     local preview=t.rr.preview_rules(assert(t.parse_rules(rules)))
-    assert(preview.count==2 and preview.conflicts==1 and preview.unavailable==0, preview.text..' | '..tostring(a.file_id==t.rr.identity(a.src))..' / '..tostring(b.file_id==t.rr.identity(b.src))..' | '..a.name_template..' | '..tostring(t.rr.rename_on_change))
+    assert(a.file_id==t.rr.identity(a.src) and b.file_id==t.rr.identity(b.src))
+    assert(preview.count==2 and preview.conflicts==1 and preview.unavailable==0,preview.text)
     assert(#preview.examples==2 and preview.text:find('Batch',1,true))
     assert(not exists(h.root..'/dest/Batch'))
     assert(h.read(from_a)=='first' and h.read(from_b)=='second')

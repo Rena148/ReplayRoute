@@ -286,6 +286,15 @@ function rr.identity(path)
     return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
         f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
 end
+-- NTFS may inherit the previous creation time when reusing a filename.
+-- Only reconcile this during a rename. Keep strict comparisons on retries.
+function rr.after_rename(expected,actual)
+    if not actual or expected==actual then return actual end
+    local pattern='^(%d+:%d+:%d+):%d+:%d+:(%d+:%d+:%d+:%d+)$'
+    local before,metadata=(expected or ''):match(pattern)
+    local after,current=actual:match(pattern)
+    if before and before==after and metadata==current then return actual end
+end
 function rr.winerr(code)
     local messages={
         [2]=tr('File missing','Archivo ausente'),[3]=tr('Path unavailable','Ruta no disponible'),
@@ -408,7 +417,7 @@ local function recover_intent(compacted)
                 if key(item.src)==key(dst) or (rr.local_path(item.src) and rr.identity(item.src)==id) then return true end
                 if key(item.src)==key(src) and (item.phase=='blocked' or item.phase=='pending' or item.phase=='moving') then
                     -- A restored backup can have the same rows and a different file ID.
-                    if rr.gone(src) and rr.local_path(dst) and rr.identity(dst)==id then
+                    if rr.gone(src) and rr.local_path(dst) and rr.after_rename(id,rr.identity(dst)) then
                         item.dst=dst;item.phase='moving';item.next=0
                     end
                     return true
@@ -1461,7 +1470,8 @@ end
 
 local function complete(item)
     if key(item.src)~=key(item.dst) then
-        item.file_id=expected_id(item) or rr.identity(item.dst)
+        local actual=rr.identity(item.dst)
+        item.file_id=rr.after_rename(expected_id(item),actual) or expected_id(item) or actual
         remember_move(item)
     end
     item.batch=''
@@ -1495,10 +1505,11 @@ function rr.finish_undo(item)
             note(tr('Undo paused: check the original path or file lock','Deshacer en pausa: revisa la ruta original o el bloqueo'))
             return false
         end
-    elseif not rr.gone(src) or rr.identity(dst)~=expected then
+    elseif not rr.gone(src) or not rr.after_rename(expected,rr.identity(dst)) then
         note(tr('Undo paused: file changed or unavailable','Deshacer en pausa: archivo modificado o no disponible'))
         return false
     end
+    expected=rr.after_rename(expected,rr.identity(dst)) or expected
     item.src=dst;item.dst='';item.undo_from='';item.undo_batch='';item.signature=''
     item.file_id=expected;item.next=0
     item.phase='undone';item.routing='';item.error='';item.name=''
@@ -1602,7 +1613,7 @@ local function move_one(item)
     if item.phase=='moving' and not exists(src) then
         if rr.gone(src) and present(item.dst) and rr.local_path(item.dst) then
             local moved=rr.identity(item.dst)
-            if moved and (not expected or moved==expected) then
+            if moved and (not expected or rr.after_rename(expected,moved)) then
                 complete(item)
                 prune_empty_dirs(src,item)
                 return
@@ -1670,7 +1681,7 @@ local function enqueue(path)
             if item.phase=='moving' or present(item.dst) then
                 -- A crash can leave a completed rename journalled as moving.
                 -- Reconcile it only if the destination holds the old clip.
-                if not old or not present(item.dst) or not rr.local_path(item.dst) or rr.identity(item.dst)~=old then
+                if not old or not present(item.dst) or not rr.local_path(item.dst) or not rr.after_rename(old,rr.identity(item.dst)) then
                     note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
                     return
                 end

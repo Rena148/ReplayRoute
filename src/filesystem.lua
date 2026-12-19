@@ -135,6 +135,15 @@ function rr.identity(path)
     return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
         f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
 end
+-- NTFS may inherit the previous creation time when reusing a filename.
+-- Only reconcile this during a rename. Keep strict comparisons on retries.
+function rr.after_rename(expected,actual)
+    if not actual or expected==actual then return actual end
+    local pattern='^(%d+:%d+:%d+):%d+:%d+:(%d+:%d+:%d+:%d+)$'
+    local before,metadata=(expected or ''):match(pattern)
+    local after,current=actual:match(pattern)
+    if before and before==after and metadata==current then return actual end
+end
 function rr.winerr(code)
     local messages={
         [2]=tr('File missing','Archivo ausente'),[3]=tr('Path unavailable','Ruta no disponible'),
