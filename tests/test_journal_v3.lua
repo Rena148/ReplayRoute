@@ -27,7 +27,7 @@ return function(h)
         return item
     end
     local function restart()
-        h.reload();t=h.get()
+        h.crash();t=h.get()
     end
     -- Termination both after and before the Win32 rename.
     local a=start_move('after.mkv')
@@ -72,10 +72,87 @@ return function(h)
     restart();h.tick()
     assert(t.queue[#t.queue].src==copied.dst and h.read(copied.dst)=='copy.mkv')
     assert(not h.read(intent))
+    -- A restored checkpoint can also coincide with a new file at the old
+    -- source. The destination still belongs to the journalled recording.
+    local reused=start_move('reused.mkv')
+    assert(os.rename(reused.src,reused.dst))
+    h.write('reused.mkv','replacement')
+    contents=h.read(state)
+    assert(os.rename(state,state..'.previous'))
+    h.write('obs_organizer_state.json',contents)
+    restart();h.tick()
+    assert(t.queue[#t.queue].src==reused.dst and t.queue[#t.queue].undo_from==reused.src)
+    assert(h.read(reused.src)=='replacement' and h.read(reused.dst)=='reused.mkv')
+    assert(not h.read(intent))
+    -- Interrupt immediately after enqueue, before any move is attempted.
+    local before=h.read(state)
+    local early=h.write('early.mkv','pending')
+    t.enqueue(early)
+    local journal=native.load(intent)
+    assert(h.read(state)==before and journal.append_to~='' and journal.queue[1].phase=='pending')
+    local base=journal.queue[1].base
+    h.settings.destination_base_dir=h.root..'/later'
+    restart()
+    assert(t.queue[#t.queue].phase=='pending' and t.queue[#t.queue].base==base)
+    assert(h.read(early)=='pending' and h.read(state)==before)
+    h.tick()
+    assert(t.queue[#t.queue].src:sub(1,#base)==base and h.read(t.queue[#t.queue].src)=='pending')
+    assert(not h.read(intent))
+    -- A second arrival must include both captures in the next checkpoint.
+    t.enqueue(h.write('early-a.mkv','first'))
+    t.enqueue(h.write('early-b.mkv','second'))
+    restart();h.tick()
+    assert(h.read(t.queue[#t.queue-1].src)=='first' and h.read(t.queue[#t.queue].src)=='second')
+    -- OBS settings can be one save behind the journal. Exercise the
+    -- mid-rotation window when only the .bak of this checkpoint exists.
+    h.settings.rr_template='{game} - {number}'
+    script_update(h.settings)
+    t.enqueue(h.write('rotate.mkv','rotated'))
+    local serial=t.rr.serial
+    h.settings.rr_serial=0
+    if h.read(intent..'.bak') then assert(os.remove(intent..'.bak')) end
+    assert(os.rename(intent,intent..'.bak'))
+    restart()
+    assert(t.rr.serial==serial and t.queue[#t.queue].phase=='pending')
+    h.tick()
+    local rotated=t.queue[#t.queue]
+    assert(h.read(rotated.src)=='rotated')
+    restart()
+    assert(t.queue[#t.queue].phase=='auto_routed' and not t.report():find('STORAGE ERROR',1,true))
+    -- A second directory entry may share the identity of a prior clip.
+    local ffi=require('ffi')
+    ffi.cdef[[int CreateHardLinkA(const char*, const char*, void*);]]
+    assert(ffi.load('kernel32').CreateHardLinkA(rotated.original,rotated.src,nil)~=0)
+    t.enqueue(rotated.original)
+    restart()
+    assert(t.rr.serial==serial+1 and t.queue[#t.queue].phase=='pending')
+    h.tick()
+    assert(h.read(rotated.src)=='rotated' and h.read(t.queue[#t.queue].src)=='rotated')
+    assert(rotated.src~=t.queue[#t.queue].src)
     local original=h.read(state)
     h.write('obs_organizer_state.json.intent','{"version":2,"queue":[]}')
     restart()
     assert(t.report():find('STORAGE ERROR',1,true))
     assert(original==h.read(state) and h.read(intent)=='{"version":2,"queue":[]}')
+    assert(os.remove(intent))
+    -- A parseable but incomplete v2 snapshot must not be silently rewritten
+    -- as an empty queue, even if some of the other rows are valid.
+    for _,broken in ipairs({
+        '{"version":2}',
+        '{"version":2,"queue":"not an array"}',
+        '{"version":2,"queue":[{"src":"a.mkv","phase":"done"},{}]}',
+        '{"version":2,"queue":[{"src":"a.mkv","phase":"unknown"}]}',
+        '{"version":2,"queue":[{"src":"a.mkv","phase":"moving"}]}'
+    }) do
+        h.write('obs_organizer_state.json',broken)
+        restart()
+        assert(t.report():find('STORAGE ERROR',1,true) and #t.queue==0,broken)
+        script_save(h.settings)
+        restart()
+        assert(h.read(state)==broken,'the invalid snapshot was overwritten')
+    end
+    h.write('obs_organizer_state.json','{"version":2,"queue":[]}')
+    restart()
+    assert(not t.report():find('STORAGE ERROR',1,true) and #t.queue==0)
     print('PASS: incremental intent, crash recovery before/after rename, protected journal')
 end

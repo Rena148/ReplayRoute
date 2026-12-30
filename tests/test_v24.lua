@@ -42,7 +42,7 @@ return function(h)
     assert(h.read(row.src)=='first' and not h.read(root..'/game.mkv'))
     assert(t.persist())
     t.rr.undo()
-    assert(h.read(root..'/game.mkv')=='first' and not h.read(row.src) and not t.rr.last())
+    assert(h.read(root..'/game.mkv')=='first' and not h.read(row.src) and (not t.rr.last() or t.rr.last().src~=row.src))
     assert(t.queue[#t.queue].phase=='undone')
     output=root
     s.rr_template='';script_update(s)
@@ -50,14 +50,14 @@ return function(h)
     local changed=assert(io.open(row.src,'ab'));changed:write(' modified');changed:close()
     t.rr.undo()
     assert(not h.read(root..'/tamper.mp4') and h.read(row.src)=='first version modified')
-    s.show_options=true;script_update(s);props=script_properties()
-    assert(not props.undo.visible and not props.last_clip.visible)
+    s.rr_section='clips';script_update(s);props=script_properties()
+    assert(not props.undo.visible and not props.last_clip)
     row=save('gone-after-move.mp4','temporary')
     props.refresh(props)
-    assert(props.undo.visible and props.last_clip.visible)
+    assert(props.undo.visible and not props.last_clip)
     assert(os.remove(row.src))
     props.refresh(props)
-    assert(not props.undo.visible and not props.last_clip.visible)
+    assert(not props.undo.visible and not props.last_clip)
     row=save('interrupted-undo.mp4','journal')
     row.phase='undoing';row.dst=row.undo_from;assert(t.persist())
     assert(os.rename(row.src,row.dst));reload()
@@ -95,30 +95,34 @@ return function(h)
     assert(s.destination_base_dir=='')
     s.game_rules_editor='invalid draft'
     props.retry_blocked(props);h.tick()
+    assert(blocked.phase=='blocked','retry redirected an offline clip without confirmation')
+    s.selected_clip=blocked.src
+    props.selected_clip.modified(props,props.selected_clip,s)
+    assert(props.rr_redirect.visible);props.rr_redirect(props);h.tick()
     assert(blocked.phase=='done' and h.read(blocked.src)=='keep')
     assert(s.game_rules_editor=='invalid draft')
     local kept=false
     for _,r in ipairs(t.queue) do if r==receipt then kept=true end end
     assert(kept and not t.rr.gone(offline..'\\missing.mp4'))
     assert(not t.rr.gone(root..'/inaccessible-parent/file.mp4'))
-    props.last_clip(props)
-    assert(s.selected_clip==blocked.src and blocked.phase=='review')
-    s.manual_folder='Corrected';props.classify_clip(props);h.tick()
+    s.selected_clip=blocked.src
+    props.selected_clip.modified(props,props.selected_clip,s)
+    assert(s.selected_clip==blocked.src and blocked.phase=='done')
+    s.rr_clip_folder='Corrected';props.classify_clip(props);h.tick()
     assert(blocked.src:find('\\Corrected\\',1,true))
     props.undo(props)
     assert(blocked.src:find('\\CS2\\',1,true))
     s.game_rules_editor=s.game_rules_v2
     s.rr_language='es';s.rr_template='{game} - {time}';script_update(s)
     local old_rules=s.game_rules_v2
-    assert(t.rr.transfer(false))
-    local data=h.read(root..'/ReplayRoute-settings.json')
-    assert(data and not data:find('offline.mp4',1,true) and not data:find('selected_clip',1,true))
-    s.rr_language='en';s.rr_template='';s.game_rules_v2='';s.rr_display=false;script_update(s)
     count=#t.queue
-    assert(t.rr.transfer(true) and s.rr_template=='{game} - {time}' and s.game_rules_v2==old_rules)
+    reload()
+    assert(not t.rr.transfer and s.rr_template=='{game} - {time}' and s.game_rules_v2==old_rules)
     assert(t.rr.display and t.rr.es and count==#t.queue)
-    h.write('ReplayRoute-settings.json','{"format":"ReplayRoute-settings-1","rr_template":"../bad"}')
-    assert(not t.rr.transfer(true) and s.game_rules_v2==old_rules and s.rr_template=='{game} - {time}')
+    assert(not h.read(root..'/ReplayRoute-settings.json'))
+    receipt=nil
+    for _,r in ipairs(t.queue) do if r.exe=='offline.exe' then receipt=r end end
+    assert(receipt)
     s.rr_template='';s.rr_language='en';script_update(s)
 
     -- Legacy unavailable references belong in a separate selector. Clearing
@@ -131,7 +135,7 @@ return function(h)
         t.queue[#t.queue+1]=r
     end
     local blocked_count=#t.queue
-    s.show_options=true
+    s.rr_section='clips'
     props=script_properties()
     assert(props.unavailable_clip.visible and t.report():find('Drive offline: '..offline:sub(1,2)..' (8)',1,true))
     for _,v in ipairs(props.selected_clip.values) do assert(not v:find(offline,1,true)) end

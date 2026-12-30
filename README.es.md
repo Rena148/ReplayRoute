@@ -9,10 +9,10 @@
   </p>
   <p>
     <b>Guarda el replay. Mantenlo ordenado.</b><br>
-    Script Lua ligero para <b>OBS Studio en Windows de 64 bits</b> que organiza tus clips del Búfer de Reproducción en carpetas por juego y funciona sin conexión.
+    Script Lua ligero para <b>OBS Studio en Windows de 64 bits</b> que organiza tus clips del búfer de repetición en carpetas por juego y funciona sin conexión.
   </p>
   <p>
-    <a href="#versiones-y-descarga"><img alt="Versión 3.0.0" src="https://img.shields.io/badge/versi%C3%B3n-3.0.0-2563eb?style=flat-square"></a>
+    <a href="#versiones-y-descarga"><img alt="Versión 3.7.0" src="https://img.shields.io/badge/versi%C3%B3n-3.7.0-2563eb?style=flat-square"></a>
     <img alt="Plataforma: Windows x64" src="https://img.shields.io/badge/Windows_x64-OBS_Studio_(LuaJIT)-1e293b?style=flat-square">
     <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/licencia-MIT-3a3a3a?style=flat-square"></a>
     <img alt="Sin telemetría · Offline" src="https://img.shields.io/badge/offline-sin_telemetr%C3%ADa-16a34a?style=flat-square">
@@ -37,48 +37,41 @@
 
 ## Características
 
-ReplayRoute 3.0.0 organiza los clips del búfer en Windows x64. Puedes empezar con el atajo habitual de OBS y personalizar el resto cuando lo necesites.
+ReplayRoute 3.7.0 organiza cada repetición que guarda OBS. Por defecto conserva el nombre del vídeo y lo coloca en una carpeta por juego, dentro de la ruta de grabaciones. Funciona sin conexión y sin instalar otra aplicación.
 
-| Función | Qué puedes hacer |
+| Sección | Qué puedes hacer |
 |---|---|
-| Detección | Reconocer juegos, consultar títulos locales de Steam y Epic, excluir aplicaciones y comprobar el monitor capturado. |
-| Atajos | Guardar en tres categorías personalizables o probar la detección sin salir del juego. |
-| Organización | Usar plantillas de nombre y carpeta, separar sesiones, ver un ejemplo y recibir avisos opcionales. |
-| Correcciones | Buscar juegos, filtrar clips, revisar conflictos antes de aplicar reglas y deshacer hasta 20 operaciones. |
-| Biblioteca opcional | Consultar estadísticas y organizar grabaciones antiguas con una [aplicación local bilingüe](library/README.md#español). |
+| **Inicio** | Comprobar el búfer, probar la detección y abrir la carpeta del último clip. |
+| **Configuración** | Elegir destino, nombre y estructura de carpetas. Ajustar detección, exclusiones, idioma e inicio del búfer. |
+| **Corregir y deshacer** | Mover un clip, recordar el destino para los siguientes o deshacer el último movimiento. |
 
 ## Versiones y descarga
 
-Para utilizar ReplayRoute en OBS solo necesitas el [script de esta versión](obs_replay_organizer.lua). En GitHub abre el archivo y elige **Download raw file**. El ZIP completo incluye la biblioteca opcional, guías, pruebas y módulos de desarrollo.
+- [Lua autónomo](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/obs_replay_organizer.lua) o [ReplayRoute-3.7.0.zip](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/ReplayRoute-3.7.0.zip) con [guía rápida](docs/START.md) y licencia.
+- [ReplayRoute-3.7.0-source.zip](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/ReplayRoute-3.7.0-source.zip) contiene el código, las guías y las pruebas del script. El desarrollo de ReplayRoute Library sigue en pausa.
 
-[Versiones publicadas](https://github.com/Rena148/ReplayRoute/releases) · [Historial de cambios](CHANGELOG.md) · [Guía de la versión 3.0.0](docs/GUIDE.es.md#novedades-de-la-versión-300)
+[Versiones publicadas](https://github.com/Rena148/ReplayRoute/releases) · [Cambios](CHANGELOG.md) · [Guía completa](docs/GUIDE.es.md)
 
 ## Inicio rápido
 
-1. Coloca `obs_replay_organizer.lua` en una carpeta fija con permisos de escritura. En OBS abre **Herramientas → Scripts → +** y selecciónalo.
-2. Deja **Carpeta base** vacía para seguir la ruta de cada replay. Si eliges otra carpeta debe estar en el mismo volumen local.
-3. Activa el búfer de reproducción en **Ajustes → Salida** y asígnale un atajo en **Ajustes → Atajos**. Busca **ReplayRoute** para asignar teclas diferentes a las categorías o al diagnóstico.
-4. Inicia el búfer, guarda un replay dentro del juego y pulsa **Actualizar estado**. Puedes abrir la carpeta del último clip desde el panel.
+1. Guarda `obs_replay_organizer.lua` en una carpeta fija con permiso de escritura. Cárgalo una sola vez en **Herramientas → Scripts → +**.
+2. Activa **Búfer de repetición** en **Ajustes → Salida**, asigna una tecla a **Guardar repetición** en **Ajustes → Atajos** e inicia el búfer.
+3. Guarda un clip en el juego. En **Inicio**, pulsa **Actualizar estado** y **Abrir carpeta del último clip**.
 
-Al actualizar, cierra OBS y respalda el script, `obs_organizer_state.json`, su `.bak` y el archivo `.intent` si existe. Sustituye el script conservando su nombre y ubicación. Carga una sola copia. Se admiten la cola de formato 2 y los ajustes de la versión 2.4.0.
+Si ya lo usas, [actualiza en la misma ruta](docs/GUIDE.es.md#carga-o-actualización). Conserva el estado y sus copias.
 
 ## Gestión de juegos y clips
 
-En **Administrar juegos y ajustes → Nombres y carpetas**, prueba `{game}/{category}/{date}` y `{game} - {number}`. Un destacado podría quedar en `Rocket League/Highlights/2026-12-19/Rocket League - 001.mkv`.
-
-En **Juegos y detección**, añade reglas como `rocketleague.exe = Rocket League`. Si afectan a clips existentes, revisa los destinos antes de elegir **Solo clips nuevos** o **Aplicar a clips en seguimiento**. En **Clips y deshacer** puedes corregir un archivo individual, consultar el motivo de su clasificación y deshacer operaciones. [Ver instrucciones](docs/GUIDE.es.md#clips-y-deshacer).
-
-Para organizar grabaciones antiguas, abre [ReplayRoute Library](library/replayroute_library.pyw) con Python 3.12 o posterior y Tcl/Tk. Vincula el archivo de estado de la instalación correcta y cierra OBS antes de mover clips. La aplicación protege las rutas en seguimiento y guarda su propio historial. [Guía de la biblioteca](library/README.md#español).
+- En **Configuración** elige **Juego y mes** y **Juego y número** para obtener, por ejemplo, `Valorant\2026-12\Valorant - 001.mkv`.
+- Para jugar Valorant con KovaaK’s abierto, añade `fpsaimtrainer.exe, fpsaimtrainer-win64-shipping.exe` a **Ignorar aplicaciones**. Si usas una fuente de monitor, activa **Captura de pantalla (experimental)** y comprueba la detección con el juego a pantalla completa. Una exclusión solo afecta al nombre de la carpeta. OBS sigue grabando las mismas imágenes.
+- Si un clip está en la carpeta equivocada, selecciona el archivo en **Corregir y deshacer** y escribe el nombre de la carpeta. **Recordar para próximos clips** aparece si se identificó el ejecutable. Pulsa también **Mover solo este clip** para corregir el archivo seleccionado.
 
 ## Comportamiento y límites
 
-- Los clips ambiguos o excluidos van a `Unclassified`. Tras un Alt-Tab, el juego confirmado puede recordarse hasta 45 segundos mientras siga abierto en la misma escena.
-- El script comprueba la identidad del archivo antes de reintentar movimientos y evita sobrescrituras. Los clips de versiones anteriores pueden carecer de identidad o plantilla.
-- Los lotes se procesan archivo por archivo. Un bloqueo puede interrumpirlos. Si una unidad está desconectada, conserva sus referencias y reintenta cuando esté disponible. El registro de la cola no contiene copias de los videos.
-- Cada atajo de categoría espera el siguiente aviso de guardado de OBS durante 15 segundos. Espera a que termine antes de pedir otro. Los avisos visuales podrían verse en Captura de pantalla. El modo predeterminado es silencioso.
+Los casos ambiguos se guardan en `Unclassified`. ReplayRoute mueve archivos en el mismo volumen local, comprueba su identidad y evita sobrescrituras. Conserva hasta 20 operaciones para deshacer. Consulta la [guía de recuperación](docs/GUIDE.es.md#recuperación) si hay un bloqueo. El historial guarda rutas y datos de verificación. Mantén copias independientes de tus vídeos.
 
 ## Pruebas
 
-Edita los módulos de `src/` y ejecuta `python build.py` para regenerar el script único. Consulta las [pruebas de integración y del búfer real](docs/GUIDE.es.md#comprobación-opcional). Genera el paquete en `dist/` con `python build.py --release`.
+Modifica los módulos en `src/` y ejecuta `python build.py`. Sigue las [pruebas de integración](docs/GUIDE.es.md#comprobación-opcional) antes de generar los dos ZIP con `python build.py --release`.
 
-[Licencia MIT](LICENSE) · ReplayRoute es un proyecto independiente de OBS Studio.
+[Licencia MIT](LICENSE) · ReplayRoute es independiente de OBS Studio.

@@ -1,5 +1,5 @@
 --[[
-    ReplayRoute 3.0.0 - OBS Replay Buffer clip organizer for Windows.
+    ReplayRoute 3.7.0 - OBS Replay Buffer clip organizer for Windows.
     Native Win32 calls through LuaJIT FFI; no external shell processes.
 ]]
 
@@ -58,7 +58,7 @@ local CP_UTF8 = 65001
 
 -- Configuration
 local destination_base_dir = ""
-local rr = {auto=true, es=false, template='', display=false, probe='', names={}, serial=0, exclusions={}, manifests=true, categories={}}
+local rr = {auto=true, es=false, template='', display=false, probe='', names={}, serial=0, exclusions={}, manifests=true, layout=''}
 local function tr(en,es) return rr.es and es or en end
 local default_folder = "Unclassified"
 local subfolder_by_date = false
@@ -143,4 +143,4 @@ local settings_ref
 local process_queue, schedule
 local fields = {'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source'}
+    'layout','category','session','capture_date','origin_source','base'}

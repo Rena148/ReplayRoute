@@ -1,3 +1,8 @@
+function rr.clear_probe()
+    if rr.feedback==rr.probe then rr.feedback=nil end
+    if status==rr.probe then status='' end
+    rr.probe=''; rr.probe_exe=nil
+end
 local function sync_visible()
     obs.timer_remove(sync_visible)
     if loaded then capture_targets() end
@@ -8,7 +13,10 @@ local function request_sync()
 end
 local function on_visibility_change(data)
     local source=obs.calldata_source(data,'source')
-    if source and obs.obs_source_get_id(source)=='game_capture' then
+    local kind=source and (obs.obs_source_get_unversioned_id or obs.obs_source_get_id)(source)
+    if kind=='monitor_capture' or kind=='window_capture' then rr.clear_probe() end
+    if kind=='game_capture' then
+        rr.clear_probe()
         local watch=watches[source_key(source)]
         if watch then watch.exe=nil end
         -- Source signals can arrive mid-transition. Read the final program scene
@@ -20,26 +28,29 @@ local buffer_status='Not checked'
 local function verify_buffer()
     obs.timer_remove(verify_buffer)
     buffer_status=obs.obs_frontend_replay_buffer_active() and 'Active' or 'Not active: check Settings > Output and the OBS log'
-    note(tr('Replay Buffer: ','Búfer: ')..rr.translate(buffer_status))
+    note(tr('Replay Buffer: ','Búfer: ')..rr.translate(buffer_status),true)
 end
 local function start_buffer()
     obs.timer_remove(start_buffer)
     if auto_start_replay_buffer and not obs.obs_frontend_replay_buffer_active() then
-        obs.obs_frontend_replay_buffer_start()
         buffer_status='Start requested; awaiting confirmation'
         obs.timer_add(verify_buffer,3000)
+        obs.obs_frontend_replay_buffer_start()
     else verify_buffer() end
 end
 local function on_event(event)
     if event==obs.OBS_FRONTEND_EVENT_PROFILE_CHANGED then
-        rr.request=nil;rr.session=nil;rr.last_dir=nil;rr.probe='';rr.update_base()
+        rr.session=nil;rr.last_dir=nil;rr.clear_probe();rr.update_base()
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED then
         local p=obs.obs_frontend_get_last_replay(); if p and p~='' then enqueue(p) end
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED then
-        obs.timer_remove(verify_buffer); buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'))
+        obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
+        buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'),true)
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED then
-        rr.session=nil;rr.request=nil;buffer_status='Stopped'; note(tr('Replay Buffer stopped','Búfer detenido'))
+        obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
+        rr.session=nil;buffer_status='Stopped'; note(tr('Replay Buffer stopped','Búfer detenido'),true)
     elseif event==obs.OBS_FRONTEND_EVENT_SCENE_CHANGED or event==obs.OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED then
+        rr.clear_probe()
         clear_watches()
         request_sync()
     elseif event==obs.OBS_FRONTEND_EVENT_FINISHED_LOADING then
@@ -48,9 +59,9 @@ local function on_event(event)
         obs.timer_add(start_buffer,1000)
     end
 end
-function rr.health()
-    rr.update_base()
-    local source,base=rr.output(),destination_base_dir
+function rr.health(base)
+    if not base then rr.update_base();base=destination_base_dir end
+    local source=rr.output()
     if base=='' then return tr('Waiting for OBS recording path','Esperando la ruta de grabación de OBS') end
     if not rr.local_path(base) then return tr('Drive unavailable. Use OBS folder.','Unidad no disponible. Usa la carpeta de OBS.') end
     if valid_base(source) and (source:sub(1,2):lower()~=base:sub(1,2):lower() or not same_volume(source,base)) then
@@ -58,12 +69,13 @@ function rr.health()
     end
     if not directory(base) then return tr('Folder will be created on save','La carpeta se creará al guardar') end
     if not valid_base(source) then return tr('Waiting for OBS recording path','Esperando la ruta de grabación de OBS') end
-    return tr('Same-volume routing','Destino en el mismo volumen')
+    return tr('Same-volume routing','Destino en el mismo volumen'),true
 end
 function rr.test_detection()
     rr.update_base()
     local exe,folder,why=detect()
-    local target=rr.sample_path(folder or default_folder)
+    rr.probe_exe=exe~='' and not rr.exclusions[exe] and executable(exe) or nil
+    local target=rr.sample_path(folder or default_folder,rr.layout,rr.template,nil,'',exe)
     local source=rr.source_name or ''
     if (rr.library_name or '')~='' then source=source..' · '..rr.library_name end
     rr.probe=tr('Test: ','Prueba: ')..(exe~='' and exe or '?')..' | '..rr.translate(why)..

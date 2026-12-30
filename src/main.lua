@@ -1,12 +1,22 @@
 function script_load(s)
+    -- Older panels remembered a hidden subsection even when collapsed.
+    if obs.obs_data_has_user_value(s,'show_options') then
+        if not obs.obs_data_get_bool(s,'show_options') then
+            obs.obs_data_set_string(s,'rr_section','home')
+        elseif not obs.obs_data_has_user_value(s,'rr_section') then
+            obs.obs_data_set_string(s,'rr_section','clips')
+        end
+        obs.obs_data_unset_user_value(s,'show_options')
+    end
+    local current=section(s)
+    if obs.obs_data_get_string(s,'rr_section')~=current then obs.obs_data_set_string(s,'rr_section',current) end
     script_update(s)
-    sync_editor(s,true)
+    rr.sync_styles(s)
     if not restore() then return end
     loaded=true
-    note(tr('ReplayRoute 3.0.0 loaded; queue restored','ReplayRoute 3.0.0 · Cola restaurada'))
+    note(tr('ReplayRoute 3.7.0 loaded; queue restored','ReplayRoute 3.7.0 · Cola restaurada'),true)
     rr.resume_undo()
     rr.register_keys(s)
-    rr.refresh_libraries()
     obs.obs_frontend_add_event_callback(on_event)
     local signals=obs.obs_get_signal_handler()
     obs.signal_handler_connect(signals,'source_activate',on_visibility_change)
@@ -21,11 +31,10 @@ end
 function script_save(s)
     if loaded then
         rr.save_keys(s)
-        if not storage_ok then persist() end
+        if not storage_ok then resume_storage() end
     end
 end
 function script_unload()
-    rr.stop_notice()
     rr.stop_libraries()
     rr.unregister_keys()
     stop_queue_timer(); obs.timer_remove(start_buffer); obs.timer_remove(verify_buffer)
@@ -38,7 +47,7 @@ function script_unload()
     obs.timer_remove(sync_visible)
     clear_watches()
     obs.obs_frontend_remove_event_callback(on_event)
-    if loaded and (not storage_ok or rr.history_dirty) then persist() end
+    if loaded and (not storage_ok or rr.history_dirty or intent_id or append_row or not exists(state_path)) then persist() end
     loaded=false
     if settings_ref then obs.obs_data_release(settings_ref); settings_ref=nil end
 end

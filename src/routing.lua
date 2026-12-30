@@ -34,153 +34,74 @@ function rr.clip_dir(item,folder,base)
     if not parts or (category~='' and not safe_folder(category)) then
         return nil,tr('Invalid folder template','Plantilla de carpetas no válida')
     end
-    local dir=base or rr.base(item)
+    local root=base or rr.base(item)
+    local dir=root
     for _,part in ipairs(parts) do dir=join(dir,part) end
     if category~='' and not layout:find('{category}',1,true) then dir=join(dir,category) end
+    if valid_base(root) and not local_dir(dir,root,true) then
+        return nil,tr('Destination folder unavailable or redirected','Carpeta de destino no disponible o redirigida')
+    end
     return dir
 end
-function rr.prepare_clip(item)
-    local now=obs.os_gettime_ns()
-    local game=item.exe~='' and item.exe or item.folder
+-- Preview and delivery share the same boundary. Only delivery updates last.
+local function session_for(game,stamp,now)
     local current=rr.session
-    if not current or current.game~=game or now-current.last>=(rr.idle_minutes or 30)*60e9 then
-        current={game=game,name=item.stamp:sub(1,19)..' - '..item.stamp:sub(21)}
-        rr.session=current
+    if current and current.game==game and now-current.last<(rr.idle_minutes or 30)*60e9 then
+        return current
     end
-    current.last=now
-    local request=rr.request
-    rr.request=nil
-    item.category=request and request.expires>now and request.name or ''
-    item.session=current.name
-    item.origin_source=rr.source_name or ''
-    -- An ordinary OBS save can arrive while the user is halfway through
-    -- editing a pattern. Never freeze an invalid draft into the queue.
-    item.layout=rr.layout and rr.valid_layout(rr.layout) and rr.layout or ''
+    return {game=game,name=stamp:sub(1,19)..' - '..stamp:sub(21)}
+end
+-- Only an existing custom format can request a session. Normal saves
+-- allocate no session state and cannot be tagged by a stale hotkey.
+local function legacy_session(game,stamp,layout,template,commit)
+    if not (layout:find('{session}',1,true) or template:find('{session}',1,true)) then return end
+    local now=obs.os_gettime_ns()
+    local current=session_for(game,stamp,now)
+    if commit then current.last=now; rr.session=current end
+    return current.name
+end
+function rr.prepare_clip(item)
+    item.layout=rr.layout
     if item.layout=='' then item.layout=subfolder_by_date and '{game}/{year}-{month}' or '{game}' end
     item.capture_date=item.stamp:sub(1,10)
+    item.session=legacy_session(item.exe~='' and item.exe or item.folder,item.stamp,item.layout,rr.template,true)
+    item.origin_source=rr.source_name or ''
 end
-function rr.sample_path(folder,layout,template)
+function rr.sample_path(folder,layout,template,base,category,game)
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial+1)
-    local sample={stamp=stamp,original='Replay.mkv',capture_date=stamp:sub(1,10),
-        layout=layout or rr.layout,session=rr.session and rr.session.name or stamp:sub(1,19)..' - '..stamp:sub(21)}
-    local dir,why=rr.clip_dir(sample,folder,destination_base_dir~='' and destination_base_dir or '…')
+    local sample={stamp=stamp,original='Replay.mkv',capture_date=stamp:sub(1,10),category=category,
+        layout=layout or rr.layout,session=legacy_session(game,stamp,layout or rr.layout,template or rr.template)}
+    local dir,why=rr.clip_dir(sample,folder,base or (destination_base_dir~='' and destination_base_dir or '…'))
     if not dir then return why end
     return join(dir,rr.filename(sample,folder,template))
 end
 
--- A single outstanding categorized save avoids assigning a later replay to
--- a stale request. OBS does not provide a correlation id for save requests.
-function rr.request_replay(index)
-    if not loaded or not storage_ok or config_error~='' then
-        note(tr('Check ReplayRoute settings and storage','Revisa los ajustes y el almacenamiento'));return false
-    end
-    if not obs.obs_frontend_replay_buffer_active() then
-        note(tr('Start the replay buffer first','Inicia primero el búfer de reproducción')); return false
-    end
-    local now=obs.os_gettime_ns()
-    if rr.request and rr.request.expires>now then
-        note(tr('Waiting for the previous replay','Esperando el replay anterior'));return false
-    end
-    rr.request={name=rr.categories[index],expires=now+15e9}
-    local ok=pcall(obs.obs_frontend_replay_buffer_save)
-    if not ok then rr.request=nil; note(tr('Replay request failed','Error al solicitar el replay')) end
-    return ok
+-- Keep the original key id so existing detection shortcuts survive updates.
+local function test_key(pressed)
+    if pressed and loaded then note(rr.test_detection(),true) end
 end
-rr.hotkeys={}
+local test_key_id
 function rr.register_keys(s)
     if not obs.obs_hotkey_register_frontend then return end
-    for i=1,4 do
-        local index=i
-        local key='rr_key_'..i
-        local label=i==4 and tr('Test detection','Probar detección') or
-            tr('Save category ','Guardar categoría ')..i..' · '..rr.categories[i]
-        local function callback(pressed)
-            if not pressed or not loaded then return end
-            if index==4 then note(rr.test_detection()) else rr.request_replay(index) end
-        end
-        local id=obs.obs_hotkey_register_frontend('ReplayRoute.'..key,'ReplayRoute · '..label,callback)
-        if id and id~=obs.OBS_INVALID_HOTKEY_ID then
-            rr.hotkeys[key]={id=id,callback=callback}
-            local a=obs.obs_data_get_array(s,key)
-            if a then obs.obs_hotkey_load(id,a);obs.obs_data_array_release(a) end
-        end
+    local id=obs.obs_hotkey_register_frontend('ReplayRoute.rr_key_4',
+        'ReplayRoute · '..tr('Test detection','Probar detección'),test_key)
+    if id and id~=obs.OBS_INVALID_HOTKEY_ID then
+        test_key_id=id
+        local a=obs.obs_data_get_array(s,'rr_key_4')
+        if a then obs.obs_hotkey_load(id,a);obs.obs_data_array_release(a) end
     end
 end
 function rr.save_keys(s)
-    for key,k in pairs(rr.hotkeys) do
-        local a=obs.obs_hotkey_save(k.id)
-        if a then obs.obs_data_set_array(s,key,a);obs.obs_data_array_release(a) end
-    end
+    if not test_key_id then return end
+    local a=obs.obs_hotkey_save(test_key_id)
+    if a then obs.obs_data_set_array(s,'rr_key_4',a);obs.obs_data_array_release(a) end
 end
 function rr.unregister_keys()
-    for _,k in pairs(rr.hotkeys) do obs.obs_hotkey_unregister(k.callback) end
-    rr.hotkeys={}
+    if test_key_id then obs.obs_hotkey_unregister(test_key);test_key_id=nil end
 end
 
--- No console, spawned helper or source added to the composition. The shell
--- owns the notification. Keep only a temporary tray icon on the OBS window.
-if not pcall(ffi.typeof,'RR_NOTIFYICONDATAW') then
-    ffi.cdef[[
-    typedef struct {
-        DWORD cbSize; HWND hWnd; DWORD uID,uFlags,uCallbackMessage; HANDLE hIcon;
-        wchar_t szTip[128]; DWORD dwState,dwStateMask; wchar_t szInfo[256];
-        DWORD uTimeout; wchar_t szInfoTitle[64]; DWORD dwInfoFlags;
-        unsigned char guidItem[16]; HANDLE hBalloonIcon;
-    } RR_NOTIFYICONDATAW;
-    BOOL Shell_NotifyIconW(DWORD,RR_NOTIFYICONDATAW*);
-    intptr_t ShellExecuteW(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,int);
-    BOOL MessageBeep(unsigned int);
-    DWORD GetCurrentProcessId(void);
-    HWND GetTopWindow(HWND);
-    HWND GetWindow(HWND,unsigned int);
-    BOOL IsWindowVisible(HWND);
-    HANDLE LoadIconW(HANDLE,LPCWSTR);
-    ]]
-end
+ffi.cdef[[intptr_t ShellExecuteW(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,int);]]
 local shell32=ffi.load('shell32')
-local function clear_notice()
-    obs.timer_remove(clear_notice)
-    if rr.notice then shell32.Shell_NotifyIconW(2,rr.notice);rr.notice=nil end
-end
-function rr.stop_notice() if rr.notice then clear_notice() end end
-local function notify_window()
-    local pid=ffi.new('DWORD[1]')
-    local hwnd=user32.GetTopWindow(nil)
-    local owner=kernel32.GetCurrentProcessId()
-    local hidden
-    for _=1,2048 do
-        if hwnd==nil then break end
-        user32.GetWindowThreadProcessId(hwnd,pid)
-        if pid[0]==owner then
-            if user32.IsWindowVisible(hwnd)~=0 then return hwnd end
-            hidden=hidden or hwnd
-        end
-        hwnd=user32.GetWindow(hwnd,2)
-    end
-    return hidden -- OBS can be minimized to the system tray.
-end
-function rr.notify(item,success)
-    local mode=rr.notification
-    if not mode or mode=='off' or (mode=='errors' and success) then return end
-    if mode=='sound' then user32.MessageBeep(success and 64 or 48);return end
-    local hwnd=notify_window()
-    if not hwnd then return end
-    clear_notice()
-    local data=ffi.new('RR_NOTIFYICONDATAW')
-    data.cbSize=ffi.sizeof(data);data.hWnd=hwnd;data.uID=0x525233
-    data.uFlags=18 -- NIF_ICON | NIF_INFO
-    data.hIcon=user32.LoadIconW(nil,ffi.cast('LPCWSTR',32512))
-    data.dwInfoFlags=bit.bor(success and 1 or 2,16) -- NIIF_NOSOUND
-    local title='ReplayRoute · '..(success and tr('Saved','Guardado') or tr('Blocked','Bloqueado'))
-    local info=success and ((item.folder~='' and item.folder or default_folder)..'\n'..get_filename_from_path(item.src))
-        or (item.error or '')
-    local wide=to_wide(info)
-    if not wide then return end
-    ffi.copy(data.szInfo,wide,math.min(ffi.sizeof(wide),510))
-    local header=to_wide(title)
-    ffi.copy(data.szInfoTitle,header,math.min(ffi.sizeof(header),126))
-    if shell32.Shell_NotifyIconW(0,data)~=0 then rr.notice=data;obs.timer_add(clear_notice,10000) end
-end
 function rr.open_last_folder()
     local item=rr.last_available()
     if not item then return false end

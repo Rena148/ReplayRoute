@@ -2,7 +2,7 @@
 
 -- src/runtime.lua
 --[[
-    ReplayRoute 3.0.0 - OBS Replay Buffer clip organizer for Windows.
+    ReplayRoute 3.7.0 - OBS Replay Buffer clip organizer for Windows.
     Native Win32 calls through LuaJIT FFI; no external shell processes.
 ]]
 
@@ -61,7 +61,7 @@ local CP_UTF8 = 65001
 
 -- Configuration
 local destination_base_dir = ""
-local rr = {auto=true, es=false, template='', display=false, probe='', names={}, serial=0, exclusions={}, manifests=true, categories={}}
+local rr = {auto=true, es=false, template='', display=false, probe='', names={}, serial=0, exclusions={}, manifests=true, layout=''}
 local function tr(en,es) return rr.es and es or en end
 local default_folder = "Unclassified"
 local subfolder_by_date = false
@@ -146,11 +146,15 @@ local settings_ref
 local process_queue, schedule
 local fields = {'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source'}
+    'layout','category','session','capture_date','origin_source','base'}
 
 -- src/filesystem.lua
 local function norm(p)
-    p=(p or ''):gsub('/', '\\')
+    -- The active queue already contains normal Win32 paths. Avoid rebuilding
+    -- every path with three pattern substitutions during each lookup.
+    if not p or p=='' then return '' end
+    if not p:find('/',1,true) and not p:find('\\\\',1,true) and p:sub(-1)~='\\' then return p end
+    p=p:gsub('/', '\\')
     local prefix=p:sub(1,2)=='\\\\' and '\\' or ''
     p=prefix..(p:gsub('\\+','\\'))
     if p:match('^[A-Za-z]:\\+$') then return p:sub(1,3) end
@@ -163,8 +167,12 @@ local function directory(p)
     return a ~= 4294967295 and bit.band(a,16) ~= 0
 end
 local function is_reserved_name(s)
-    local stem = (s:match('^[^.]+') or ''):upper()
+    -- Win32 ignores spaces before an extension and recognizes superscript
+    -- device numbers as well as their ASCII equivalents.
+    local stem = (s:match('^[^.]+') or ''):upper():gsub(' +$','')
+    stem=stem:gsub('¹','1'):gsub('²','2'):gsub('³','3')
     return stem == 'CON' or stem == 'PRN' or stem == 'AUX' or stem == 'NUL'
+        or stem == 'CONIN$' or stem == 'CONOUT$'
         or stem:match('^COM[1-9]$') ~= nil or stem:match('^LPT[1-9]$') ~= nil
 end
 local function safe_folder(s)
@@ -195,8 +203,11 @@ local function mkdir(p)
     return true
 end
 local function local_mount(path)
-    local mount=ffi.new('wchar_t[32768]')
-    if kernel32.GetVolumePathNameW(to_wide(path),mount,32768)==0 then return nil end
+    -- Reserve room for the whole input including a trailing slash. Avoid
+    -- allocating 64 KiB twice per file during bulk previews on ordinary paths.
+    local capacity=math.max(260,#path+2)
+    local mount=ffi.new('wchar_t[?]',capacity)
+    if kernel32.GetVolumePathNameW(to_wide(path),mount,capacity)==0 then return nil end
     if kernel32.GetDriveTypeW(mount)==4 then return nil end
     return from_wide(mount):lower()
 end
@@ -223,9 +234,13 @@ end
 function rr.update_base()
     if rr.auto then destination_base_dir=rr.output() end
 end
-function rr.base(item)
+function rr.current_base(item)
     if not rr.auto then return destination_base_dir end
     return rr.parent(item.original and item.original~='' and item.original or item.src)
+end
+-- A queued save keeps its original destination across edits and restarts.
+function rr.base(item)
+    return item.base and item.base~='' and item.base or rr.current_base(item)
 end
 function rr.local_path(path)
     if not valid_base(path) then return false end
@@ -253,7 +268,7 @@ function rr.unavailable(item,cache)
     return item.phase=='blocked' and not exists(item.src)
 end
 
-function rr.unavailable_rows()
+function rr.unavailable_rows(counts)
     local rows,drives,cache={},{},{}
     for _,item in ipairs(queue) do
         if rr.unavailable(item,cache) then
@@ -261,6 +276,11 @@ function rr.unavailable_rows()
             if rr.offline(item.src,cache) then
                 local drive=item.src:sub(1,2):upper()
                 drives[drive]=(drives[drive] or 0)+1
+            end
+        elseif counts then
+            counts[item.phase]=(counts[item.phase] or 0)+1
+            if item.phase=='blocked' and item.file_id=='?' then
+                counts.unverified=(counts.unverified or 0)+1
             end
         end
     end
@@ -277,7 +297,9 @@ function rr.gone(path)
     return err==2 and directory(rr.parent(path))
 end
 function rr.identity(path)
-    local h=kernel32.CreateFileW(to_wide(path),0,7,nil,3,0,nil)
+    -- Inspect the link itself. A rename would move a reparse point, while
+    -- opening it normally would report the identity of its target.
+    local h=kernel32.CreateFileW(to_wide(path),0,7,nil,3,0x00200000,nil) -- FILE_FLAG_OPEN_REPARSE_POINT
     if h==nil or h==ffi.cast('HANDLE',-1) then return nil end
     local f=ffi.new('RR_FILE_INFO')
     local ok=kernel32.GetFileInformationByHandle(h,f)
@@ -324,8 +346,11 @@ function rr.filename(item,folder,template)
     if #result+#ext>240 or not safe_folder(result) then return name end
     return result..ext
 end
-local function note(s)
-    rr.history_dirty=true
+local function note(s,transient)
+    -- Routine lifecycle messages join the next checkpoint. They need not
+    -- rewrite an otherwise unchanged queue whenever OBS exits.
+    if not transient then rr.history_dirty=true end
+    rr.feedback=s
     status = s
     table.insert(history, os.date('%Y-%m-%d %H:%M:%S')..' '..s)
     while #history > 80 do table.remove(history,1) end
@@ -333,13 +358,14 @@ local function note(s)
 end
 
 -- src/storage.lua
--- With large queues the pending row is already durable. Journal only the
--- pending -> moving transition and compact it on the next full checkpoint.
--- Bind the intent to that exact snapshot, not just a reusable source path.
+-- A v2 snapshot remains authoritative for the history. For large queues,
+-- journal a single new row or a move against that exact snapshot. Compact
+-- at completion, before another edit or on shutdown.
 ffi.cdef[[BOOL DeleteFileW(LPCWSTR);]]
 local intent_path=state_path..'.intent'
-local intent_id
-local function serialize(rows)
+local intent_id,append_row
+local snapshot_id,snapshot_tag,saved_count
+local function serialize(rows,checkpoint)
     local d = obs.obs_data_create()
     obs.obs_data_set_int(d,'version',2)
     local arr = obs.obs_data_array_create()
@@ -347,22 +373,37 @@ local function serialize(rows)
         local row = obs.obs_data_create()
         for _,f in ipairs(fields) do
             local v=item[f]
-            if v and v~='' and v~=0 then obs.obs_data_set_string(row,f,tostring(v)) end
+            if v and v~='' and v~=0 and not (f=='original' and v==item.src) then
+                obs.obs_data_set_string(row,f,tostring(v))
+            end
         end
         obs.obs_data_array_push_back(arr,row); obs.obs_data_release(row)
     end
     obs.obs_data_set_array(d,'queue',arr); obs.obs_data_array_release(arr)
-    obs.obs_data_set_string(d,'history',table.concat(history,'\n'))
+    if checkpoint then
+        obs.obs_data_set_string(d,'base_id',checkpoint)
+    else
+        obs.obs_data_set_string(d,'history',table.concat(history,'\n'))
+    end
     return d
 end
 local function persist(rows)
     if not loaded then return true end
     local d = serialize(rows)
+    -- Keep the tag inside both files so an exact copy of the checkpoint
+    -- remains recoverable even when Windows gives it a new file id.
+    local tag=string.format('%.0f/%d/%d',obs.os_gettime_ns(),os.time(),rr.serial)
+    if snapshot_id then tag=tag..'/'..snapshot_id end
+    obs.obs_data_set_string(d,'snapshot_tag',tag)
     if intent_id then obs.obs_data_set_string(d,'compacted_intent',intent_id) end
     local ok = obs.obs_data_save_json_safe(d,state_path,'tmp','bak')
     obs.obs_data_release(d)
     storage_ok = ok
     if ok then
+        saved_count=#(rows or queue)
+        snapshot_id=rr.identity(state_path)
+        snapshot_tag=tag
+        append_row=nil
         rr.history_dirty=false
         if intent_id and rr.identity(intent_path)==intent_id then
             -- The checkpoint supersedes the journal even if a lock delays cleanup.
@@ -372,12 +413,9 @@ local function persist(rows)
     if not ok then status = tr('ERROR: unable to save the queue. Clip moves are paused. ','ERROR: no se pudo guardar la cola. Movimientos en pausa. ')..state_path end
     return ok
 end
-function rr.persist_intent(item)
-    if #queue<1000 or exists(intent_path) then return persist() end
-    local checkpoint=rr.identity(state_path)
-    if not checkpoint then return persist() end
-    local d=serialize({item})
-    obs.obs_data_set_string(d,'base_id',checkpoint)
+local function journal(item,append)
+    local d=serialize({item},snapshot_id)
+    if append then obs.obs_data_set_string(d,'append_to',snapshot_tag) end
     local ok=obs.obs_data_save_json_safe(d,intent_path,'tmp','bak')
     obs.obs_data_release(d)
     if ok then
@@ -388,44 +426,81 @@ function rr.persist_intent(item)
     storage_ok=false
     return false
 end
-local function recover_intent(compacted)
-    if not exists(intent_path) then return true end
-    local d=obs.obs_data_create_from_json_file_safe(intent_path,'bak')
-    if not d then return false end
-    local base=obs.obs_data_get_string(d,'base_id')
-    local arr=obs.obs_data_get_array(d,'queue')
-    local row=arr and obs.obs_data_array_count(arr)==1 and obs.obs_data_array_item(arr,0)
-    local src,dst,id
-    if row and obs.obs_data_get_int(d,'version')==2 and obs.obs_data_get_string(row,'phase')=='moving' then
-        src=obs.obs_data_get_string(row,'src')
-        dst=obs.obs_data_get_string(row,'dst')
-        id=obs.obs_data_get_string(row,'file_id')
+function rr.persist_new(item)
+    -- Only append when no rows have been displaced, edited or omitted.
+    if not storage_ok or append_row or not valid_base(item.base or '') or not valid_base(item.src) or #queue<64 or not saved_count or #queue~=saved_count+1
+        or not snapshot_id or snapshot_tag=='' or exists(intent_path)
+        or rr.identity(state_path)~=snapshot_id then return persist() end
+    if not journal(item,true) then return false end
+    append_row=item
+    return true
+end
+function rr.persist_intent(item)
+    if #queue<64 or not snapshot_id or rr.identity(state_path)~=snapshot_id then return persist() end
+    if append_row and append_row==item and intent_id and rr.identity(intent_path)==intent_id then
+        return journal(item,true)
     end
-    if row then obs.obs_data_release(row) end
+    if exists(intent_path) or append_row or saved_count~=#queue then return persist() end
+    -- An existing pending row needs only the transition to moving.
+    return journal({src=item.src,dst=item.dst,file_id=item.file_id,phase='moving'})
+end
+local read_queue
+local function recover_intent(compacted)
+    -- A power cut can fall between rotating the pending journal to .bak
+    -- and installing its replacement. Only that same snapshot may claim it.
+    local backup=not exists(intent_path)
+    local path=backup and intent_path..'.bak' or intent_path
+    if backup and not exists(path) then return true end
+    local d=obs.obs_data_create_from_json_file_safe(path,'bak')
+    if not d then return backup end
+    local base=obs.obs_data_get_string(d,'base_id')
+    local tag=obs.obs_data_get_string(d,'append_to')
+    if backup and (tag=='' or tag~=snapshot_tag) then obs.obs_data_release(d);return true end
+    local arr=obs.obs_data_get_array(d,'queue')
+    local rows=arr and obs.obs_data_array_count(arr)==1 and obs.obs_data_get_int(d,'version')==2 and read_queue(arr)
     if arr then obs.obs_data_array_release(arr) end
     obs.obs_data_release(d)
-    if not src or src=='' or not valid_base(dst) or id=='' or base=='' then return false end
+    local row=rows and rows[1]
+    if not row or base=='' or row.file_id=='' or not valid_base(row.src) then return false end
+    local src,dst,id=row.src,row.dst,row.file_id
+    if row.phase=='moving' then
+        if not valid_base(dst) then return false end
+    elseif row.phase~='pending' or tag=='' or dst~='' then return false end
     intent_id=rr.identity(intent_path)
-    local current=rr.identity(state_path)
-    if not intent_id or not current then return false end
-    if intent_id==compacted then return true end
+    local current=snapshot_id
+    if (not backup and not intent_id) or not current then return false end
+    if intent_id and intent_id==compacted then return true end
+    if tag~='' and tag==snapshot_tag then
+        if not valid_base(row.base) or row.stamp=='' then return false end
+        for _,item in ipairs(queue) do
+            -- Two hard links may legitimately share an id. The index
+            -- reserves paths, and move_one verifies both ends separately.
+            if key(item.src)==key(src) then return false end
+        end
+        queue[#queue+1]=row
+        append_row=row
+        return true
+    end
     if base~=current then
         -- A successful checkpoint can race a shutdown before cleanup. Only
         -- retire a stale intent if the move has a matching receipt on disk.
         for _,item in ipairs(queue) do
             if item.file_id==id then
-                if key(item.src)==key(dst) or (rr.local_path(item.src) and rr.identity(item.src)==id) then return true end
+                if key(item.src)==key(dst) then return true end
                 if key(item.src)==key(src) and (item.phase=='blocked' or item.phase=='pending' or item.phase=='moving') then
-                    -- A restored backup can have the same rows and a different file ID.
-                    if rr.gone(src) and rr.local_path(dst) and rr.after_rename(id,rr.identity(dst)) then
+                    -- A restored backup can have a different checkpoint ID.
+                    -- Let move_one distinguish a reused source from a hard link.
+                    if rr.local_path(dst) and rr.after_rename(id,rr.identity(dst)) then
                         item.dst=dst;item.phase='moving';item.next=0
                     end
                     return true
                 end
+                if rr.local_path(item.src) and rr.identity(item.src)==id then return true end
             end
         end
         return false
     end
+    if tag~='' then return false end
     for _,item in ipairs(queue) do
         if key(item.src)==key(src) and (item.phase=='pending' or item.phase=='moving')
             and (item.file_id=='' or item.file_id==id) then
@@ -434,6 +509,47 @@ local function recover_intent(compacted)
         end
     end
     return false
+end
+-- Keep the file identity independently of undo history. Legacy v2 rows can
+-- supply a signature, or acquire their first identity on their next move.
+local function present(s) return s and s~='' end
+local function expected_id(row)
+    if present(row.file_id) then return row.file_id end
+    if present(row.signature) then return row.signature end
+end
+local unsettled={pending=true,moving=true,blocked=true,undoing=true}
+read_queue=function(arr)
+    local settled={done=true,auto_routed=true,unclassified=true,review=true,undone=true}
+    local rows,seen={},{}
+    for i=0,obs.obs_data_array_count(arr)-1 do
+        local row = obs.obs_data_array_item(arr,i)
+        if not row then return end
+        local item = {}
+        for _,f in ipairs(fields) do item[f] = obs.obs_data_get_string(row,f) end
+        obs.obs_data_release(row)
+        if item.original=='' then item.original=item.src end
+        local phase=item.phase
+        if item.src:match('^%s*$') or not (settled[phase] or unsettled[phase]) then return end
+        if (phase=='moving' or phase=='undoing') and item.dst=='' then return end
+        if phase=='undoing' and (item.dst~=item.undo_from or item.signature=='') then return end
+        item.attempts = tonumber(item.attempts) or 0; item.next = tonumber(item.next) or 0
+        local path=key(item.src)
+        local index=seen[path]
+        if index then
+            -- Older versions could retain the receipt of a deleted clip
+            -- after reusing its destination. Only a verified owner wins.
+            local previous=rows[index]
+            if unsettled[phase] or unsettled[previous.phase] or not rr.local_path(item.src) then return end
+            local actual=rr.identity(item.src)
+            if not actual then return end
+            if expected_id(item)==actual then rows[index]=item
+            elseif expected_id(previous)~=actual then return end
+        else
+            rows[#rows+1]=item
+            seen[path]=#rows
+        end
+    end
+    return rows
 end
 local function restore()
     local d = obs.obs_data_create_from_json_file_safe(state_path,'bak')
@@ -448,22 +564,20 @@ local function restore()
         obs.obs_data_release(d); status = tr('ERROR: unsupported queue version','ERROR: versión de cola incompatible'); storage_ok=false; return false
     end
     local arr = obs.obs_data_get_array(d,'queue')
-    if arr then
-        local seen = {}
-        for i=0,obs.obs_data_array_count(arr)-1 do
-            local row = obs.obs_data_array_item(arr,i)
-            local item = {}
-            for _,f in ipairs(fields) do item[f] = obs.obs_data_get_string(row,f) end
-            obs.obs_data_release(row)
-            item.attempts = tonumber(item.attempts) or 0; item.next = tonumber(item.next) or 0
-            if item.src ~= '' and not seen[key(item.src)] then
-                seen[key(item.src)] = true; table.insert(queue,item)
-            end
-        end
-        obs.obs_data_array_release(arr)
+    local rows=arr and read_queue(arr)
+    if arr then obs.obs_data_array_release(arr) end
+    if not rows then
+        obs.obs_data_release(d)
+        storage_ok=false
+        status=tr('Invalid queue. Inspect the preserved JSON file.','Cola no válida. Revisa el archivo JSON conservado.')
+        return false
     end
+    for i,item in ipairs(rows) do queue[i]=item end
     for line in obs.obs_data_get_string(d,'history'):gmatch('[^\n]+') do table.insert(history,line) end
     while #history>80 do table.remove(history,1) end
+    saved_count=#queue
+    snapshot_id=rr.identity(state_path)
+    snapshot_tag=obs.obs_data_get_string(d,'snapshot_tag')
     local compacted=obs.obs_data_get_string(d,'compacted_intent')
     obs.obs_data_release(d)
     if not recover_intent(compacted) then
@@ -471,6 +585,13 @@ local function restore()
         status=tr('Inspect the preserved movement journal.','Revisa el registro de movimiento conservado.')..' '..intent_path
         return false
     end
+    -- OBS saves preferences independently. A crash can leave the serial
+    -- older than the durable queue, including the last append.
+    for _,item in ipairs(queue) do
+        local serial=tonumber(item.stamp:sub(21))
+        if serial and serial>rr.serial and serial<2147483647 then rr.serial=serial end
+    end
+    if settings_ref then obs.obs_data_set_int(settings_ref,'rr_serial',rr.serial) end
     return true
 end
 local function rules_text(rules)
@@ -523,7 +644,10 @@ local function matching_display(displays,hwnd)
     device.cb=ffi.sizeof(device)
     for i=0,31 do
         if user32.EnumDisplayDevicesW(info.device,i,device,1)==0 then break end
-        if bit.band(device.flags,1)~=0 then return displays[from_wide(device.id):lower()] end
+        if bit.band(device.flags,1)~=0 then
+            local source=displays[from_wide(device.id):lower()]
+            if source then return source end
+        end
     end
 end
 function rr.fullscreen(hwnd)
@@ -561,7 +685,11 @@ local function retain_running(recent)
         entry[0].dwSize=ffi.sizeof('PROCESSENTRY32W')
         local more=kernel32.Process32FirstW(snapshot,entry)
         while more~=0 do
-            missing[from_wide(entry[0].szExeFile):lower()]=nil
+            local exe=from_wide(entry[0].szExeFile):lower()
+            local watch=recent[exe]
+            if watch and (not watch.path or key(watch.path)==key(process_path(entry[0].th32ProcessID))) then
+                missing[exe]=nil
+            end
             if not next(missing) then break end
             more=kernel32.Process32NextW(snapshot,entry)
         end
@@ -652,12 +780,24 @@ local function capture_targets()
     local unidentified_game=false
     local other_window,displays=false,nil
     local sources,paths={},{}
+    local excluded_live,excluded_target=false,false
+    local function add_live(exe,kind,name,path)
+        -- A second, deliberately ignored source must not turn one
+        -- unambiguous live game into a conflict.
+        if rr.exclusions[exe] then excluded_live=true;return end
+        -- Two captures can both be named game.exe but belong to different
+        -- installations. Retain the full path if only one source supplies it.
+        local previous=live[exe] and paths[exe]
+        if previous and path and key(previous)~=key(path) then unidentified_game=true end
+        paths[exe]=path or previous
+        if not live[exe] or kind=='Game Capture' then live[exe]=kind; sources[exe]=name end
+    end
     local function inspect(source,id,kind)
         local hooked,exe,path=hook_info(source)
         local name=obs.obs_source_get_name(source) or ''
         if kind=='window_capture' then
             if hooked and exe and (game_rules[exe] or (rr.exclusions and rr.exclusions[exe])) then
-                if not live[exe] then live[exe]='Window Capture'; sources[exe]=name end
+                add_live(exe,'Window Capture',name,path)
             elseif hooked then
                 other_window=name
             end
@@ -667,21 +807,26 @@ local function capture_targets()
         if hooked then
             if watch then remember(watch,exe,path) end
             if exe then
-                live[exe]='Game Capture'; sources[exe]=name; paths[exe]=path
+                add_live(exe,'Game Capture',name,path)
             else unidentified_game=true end
             return
         end
         local target=configured_game(source)
-        if target then configured[target]=true; sources[target]=sources[target] or name end
+        if target then
+            if rr.exclusions[target] then excluded_target=true
+            else configured[target]=true; sources[target]=sources[target] or name end
+        end
         if watch and watch.exe then
             -- If a loss signal was missed, count from the last positive observation.
             watch.lost=watch.lost or watch.seen
-            if obs.os_gettime_ns()-watch.lost <= GRACE_NS then
+            if obs.os_gettime_ns()-watch.lost > GRACE_NS then
+                watch.exe=nil
+            elseif rr.exclusions[watch.exe] then
+                excluded_target=true
+            else
                 recent[watch.exe]=watch
                 sources[watch.exe]=sources[watch.exe] or name
-                paths[watch.exe]=paths[watch.exe] or watch.path
-            else
-                watch.exe=nil
+                if not live[watch.exe] then paths[watch.exe]=paths[watch.exe] or watch.path end
             end
         end
     end
@@ -720,50 +865,66 @@ local function capture_targets()
     if scene_id~=program_scene then clear_watches(); program_scene=scene_id end
     if s then walk(obs.obs_scene_from_source(s),0); obs.obs_source_release(s) end
     for id in pairs(watches) do if not visited[id] then release_watch(id) end end
-    return live,configured,recent,unidentified_game,other_window,displays,sources,paths
+    if auto_create_game_folders and (next(watches) or (rr.display and displays and next(displays))) then
+        rr.ensure_libraries()
+    end
+    return live,configured,recent,unidentified_game,other_window,displays,sources,paths,excluded_live,excluded_target
 end
 local function folder_match_key(s)
     return (s or ''):lower():gsub('[%s_%-%.]+','')
 end
-local function clean_game_stem(exe)
-    local raw=exe:match('^(.*)%.exe$')
-    if not raw then return nil end
+local function clean_stem(raw)
     local trimmed=raw
-    local suffixes={'%-win64%-shipping$','%-win32%-shipping$','%-shipping$','[_%-]dx12$','[_%-]dx11$','[_%-]vulkan$'}
-    local changed=true
-    while changed do
-        changed=false
-        for _,pat in ipairs(suffixes) do
-            local next_stem=trimmed:gsub(pat,'')
-            if next_stem~=trimmed then trimmed=next_stem; changed=true end
-        end
+    if raw:find('[_%-]') then
+        local previous
+        repeat
+            previous=trimmed
+            trimmed=trimmed:gsub('%-win64%-shipping$',''):gsub('%-win32%-shipping$','')
+                :gsub('%-shipping$',''):gsub('[_%-]dx1[12]$',''):gsub('[_%-]vulkan$','')
+        until previous==trimmed
     end
-    if trimmed~='' and #trimmed<=120 and safe_folder(trimmed) then return trimmed,raw end
-    if raw~='' and #raw<=120 and safe_folder(raw) then return raw,raw end
-    return nil
+    if #trimmed<=120 and safe_folder(trimmed) then return trimmed end
+    if #raw<=120 and safe_folder(raw) then return raw end
 end
-local function find_existing_folder(clean_stem,raw_stem)
+-- Compare both the title and the executable in one pass. Treat a legacy
+-- game-Win64-Shipping directory like game.exe, in either direction.
+local function find_existing_folder(stem,title)
     if not rr.local_path(destination_base_dir) or not directory(destination_base_dir) then return nil end
-    local clean_key,raw_key=folder_match_key(clean_stem),folder_match_key(raw_stem)
-    if clean_key=='' then return nil end
+    local stem_key,title_key=folder_match_key(stem),folder_match_key(title)
     local fd=ffi.new('RR_WIN32_FIND_DATAW')
     local handle=kernel32.FindFirstFileW(to_wide(join(destination_base_dir,'*')),fd)
     if handle==nil or handle==ffi.cast('HANDLE',-1) then return nil end
-    local clean_hits,raw_hits={},{}
+    local match
     local unclass=default_folder:lower()
     repeat
-        local name=from_wide(fd.cFileName)
-        if name~='.' and name~='..' and bit.band(tonumber(fd.dwFileAttributes),16)~=0
-            and safe_folder(name) and name:lower()~=unclass then
-            local k=folder_match_key(name)
-            if k==clean_key then table.insert(clean_hits,name)
-            elseif raw_key~=clean_key and k==raw_key then table.insert(raw_hits,name) end
+        if bit.band(fd.dwFileAttributes,0x410)==16 then
+            local name=from_wide(fd.cFileName)
+            local lower=name:lower()
+            local k=lower~=unclass and folder_match_key(clean_stem(lower))
+            if k and k~='' and (k==stem_key or k==title_key) then
+                if match then match=nil; break end
+                match=name
+            end
         end
     until kernel32.FindNextFileW(handle,fd)==0
     kernel32.FindClose(handle)
-    if #clean_hits==1 then return clean_hits[1] end
-    if #clean_hits==0 and #raw_hits==1 then return raw_hits[1] end
-    return nil
+    return match
+end
+-- Check each directory below the chosen root before following it. A missing
+-- component is fine only when preparing a destination that can be created.
+local function local_dir(dir,base,allow_missing)
+    if not rr.local_path(dir) then return false end
+    local current=base or dir:sub(1,3)
+    for part in dir:sub(#current+1):gmatch('[^\\]+') do
+        current=join(current,part)
+        local attrs=kernel32.GetFileAttributesW(to_wide(current))
+        if allow_missing and attrs==4294967295 then
+            local code=kernel32.GetLastError()
+            return code==2 or code==3
+        end
+        if bit.band(attrs,0x410)~=16 then return false end
+    end
+    return true
 end
 local function prune_empty_dirs(old_src,item)
     if not old_src or old_src=='' then return end
@@ -773,6 +934,7 @@ local function prune_empty_dirs(old_src,item)
     local unclass_dir=norm(join(base,default_folder))
     local base_prefix=base:lower()..(base:sub(-1)=='\\' and '' or '\\')
     local dir=norm(old_src):match('^(.*)\\[^\\]+$')
+    if not dir or key(dir):sub(1,#base_prefix)~=base_prefix or not local_dir(dir,base) then return end
     for _=1,7 do
         if not dir or dir=='' then break end
         local dkey=key(dir)
@@ -797,7 +959,7 @@ rr.titles={
 -- never traverses a library or parses manifests. A refresh replaces the old
 -- map only when complete, and the short-lived timer closes on unload.
 do
-    local index,scan={},nil
+    local index,scan
     local INVALID=ffi.cast('HANDLE',-1)
     rr.library_count,rr.library_busy=0,false
 
@@ -811,17 +973,6 @@ do
         return join(os.getenv('ProgramFiles(x86)') or 'C:\\Program Files (x86)','Steam')
     end
 
-    -- Only open ordinary files under local, non-redirected directories.
-    local function local_dir(dir)
-        if not rr.local_path(dir) then return false end
-        local current=dir:sub(1,3)
-        for part in dir:sub(4):gmatch('[^\\]+') do
-            current=join(current,part)
-            local attrs=kernel32.GetFileAttributesW(to_wide(current))
-            if bit.band(attrs,0x410)~=16 then return false end
-        end
-        return true
-    end
     local function read_manifest(path)
         local file=kernel32.CreateFileW(to_wide(path),0x80000000,7,nil,3,0x00200000,nil)
         if file==nil or file==INVALID then return end
@@ -915,14 +1066,14 @@ do
     end
     local function step()
         local start=obs.os_gettime_ns()
-        for _=1,8 do
+        for _=1,4 do
             if not scan then break end
             if not pcall(advance) then
                 rr.stop_libraries()
                 note(tr('Library refresh interrupted','Se interrumpió la lectura de bibliotecas'))
                 break
             end
-            if obs.os_gettime_ns()-start>=3000000 then break end
+            if obs.os_gettime_ns()-start>=1500000 then break end
         end
     end
     function rr.stop_libraries()
@@ -931,13 +1082,17 @@ do
     end
     function rr.refresh_libraries(steam,epic)
         rr.stop_libraries()
-        if not rr.manifests then index,rr.library_count={},0; return end
+        if not rr.manifests then index,rr.library_count=nil,0; return end
+        index=index or {}
         scan={steam=steam,epic=epic,next=1,count=0,files=0,fd=ffi.new('RR_WIN32_FIND_DATAW'),index={}}
         rr.library_busy=true
         obs.timer_add(step,40)
     end
+    function rr.ensure_libraries()
+        if not index and rr.manifests then rr.refresh_libraries() end
+    end
     function rr.library_title(path)
-        if not rr.manifests or not path or not valid_base(norm(path)) then return end
+        if not index or not rr.manifests or not path or not valid_base(norm(path)) then return end
         local dir=key(rr.parent(path))
         while #dir>3 do
             local game=index[dir]
@@ -995,12 +1150,13 @@ function rr.product(path,stem,alias)
     end
 end
 function rr.title(exe,stem,path)
+    local alias=rr.titles[exe]
+    if alias and not path then return alias end
     if not path then
         local fg,active=foreground()
         if fg==exe then path=active end
         if not path and rr.manifests and rr.library_count>0 then path=unique_game_path(exe) end
     end
-    local alias=rr.titles[exe]
     if path and executable(path,true)==exe then
         local title,store=rr.library_title(path)
         if title then rr.library_name=store; return title end
@@ -1018,7 +1174,7 @@ function rr.display_candidate(exe,path,full)
         'steam','launcher','webhelper','vlc','mpv','browser','applicationframehost','gamebar','xbox','spotify'}) do
         if exe:find(name,1,true) then return false end
     end
-    if rr.titles[exe] or rr.library_title(p) then return true end
+    if game_rules[exe] or rr.titles[exe] or rr.library_title(p) then return true end
     for _,dir in ipairs({'\\steamapps\\common\\','\\epic games\\','\\xboxgames\\','\\riot games\\','\\gog galaxy\\games\\'}) do
         if p:find(dir,1,true) then return true end
     end
@@ -1028,12 +1184,11 @@ local function classify(exe,reason,can_learn,path)
     if rr.exclusions and rr.exclusions[exe] then return '',nil,'Excluded application' end
     local folder=game_rules[exe]
     if folder then return exe,folder,reason,learned[exe]==folder and 'auto' or nil end
-    local clean_stem,raw_stem=clean_game_stem(exe)
-    if can_learn and auto_create_game_folders and clean_stem and not exe:find('=') then
-        local existing=find_existing_folder(clean_stem,raw_stem)
+    local stem=can_learn and auto_create_game_folders and clean_stem(exe:sub(1,-5))
+    if stem and not exe:find('=') then
+        local title=rr.title(exe,stem,path)
+        local existing=find_existing_folder(stem,title)
         if existing then return exe,existing,reason..' (matched existing folder)','auto' end
-        local title=rr.title(exe,clean_stem,path)
-        if title~=clean_stem then title=find_existing_folder(title,title) or title end
         return exe,title,reason,'auto'
     end
     return exe,nil,'Unregistered game: '..exe
@@ -1041,16 +1196,27 @@ end
 rr.source_name,rr.library_name='',''
 local function detect()
     rr.source_name,rr.library_name='',''
-    local live,configured,recent,unidentified,other_window,displays,sources,paths=capture_targets()
+    local live,configured,recent,unidentified,other_window,displays,sources,paths,excluded_live,excluded_target=capture_targets()
     local exe,kind=next(live)
     if unidentified or (exe and next(live,exe)) then return '',nil,'Ambiguous or unidentified live capture' end
     if exe then
         rr.source_name=sources[exe] or ''
         return classify(exe,'Captured by '..kind,kind=='Game Capture',paths[exe])
     end
-
+    -- Only a verified, full-screen game on a visible captured monitor can
+    -- outrank an ignored live capture or an idle Game Capture target.
+    if excluded_live and not (rr.display and displays) then return '',nil,'Excluded application' end
     local fg,path,full,monitor=foreground()
     local excluded=fg and rr.exclusions and rr.exclusions[fg]
+    local display
+    if displays and fg and not excluded and (rr.display or game_rules[fg]) then
+        display=matching_display(displays,monitor)
+        if display and rr.display_candidate(fg,path,full) then
+            rr.source_name=display
+            return classify(fg,'Display Capture (experimental)',true,path)
+        end
+    end
+    if excluded_live then return '',nil,'Excluded application' end
     local target=next(configured)
     if target and next(configured,target) then return '',nil,'Multiple configured Game Capture targets' end
     retain_running(recent)
@@ -1068,20 +1234,16 @@ local function detect()
         rr.source_name=other_window
         return '',nil,'Window Capture is capturing an unregistered window'
     end
-    if excluded then return '',nil,'Excluded application' end
+    if excluded or (excluded_target and not displays) then return '',nil,'Excluded application' end
     if displays and fg and (rr.display or game_rules[fg]) then
-        local source=matching_display(displays,monitor)
-        if not source then return '',nil,'Wrong or unavailable display' end
-        rr.source_name=source
+        if not display then return '',nil,'Wrong or unavailable display' end
+        rr.source_name=display
     end
-    if fg and game_rules[fg] then return classify(fg,'Recognized foreground window',false) end
     if displays and rr.display and fg then
         if not full then return '',nil,'Not a full-screen game' end
-        if rr.display_candidate(fg,path,full) then
-            return classify(fg,'Display Capture (experimental)',true,path)
-        end
         return '',nil,'Unregistered display application'
     end
+    if fg and game_rules[fg] then return classify(fg,'Recognized foreground window',false) end
     return fg or '',nil,'No capture target or recognized foreground game'
 end
 
@@ -1122,153 +1284,74 @@ function rr.clip_dir(item,folder,base)
     if not parts or (category~='' and not safe_folder(category)) then
         return nil,tr('Invalid folder template','Plantilla de carpetas no válida')
     end
-    local dir=base or rr.base(item)
+    local root=base or rr.base(item)
+    local dir=root
     for _,part in ipairs(parts) do dir=join(dir,part) end
     if category~='' and not layout:find('{category}',1,true) then dir=join(dir,category) end
+    if valid_base(root) and not local_dir(dir,root,true) then
+        return nil,tr('Destination folder unavailable or redirected','Carpeta de destino no disponible o redirigida')
+    end
     return dir
 end
-function rr.prepare_clip(item)
-    local now=obs.os_gettime_ns()
-    local game=item.exe~='' and item.exe or item.folder
+-- Preview and delivery share the same boundary. Only delivery updates last.
+local function session_for(game,stamp,now)
     local current=rr.session
-    if not current or current.game~=game or now-current.last>=(rr.idle_minutes or 30)*60e9 then
-        current={game=game,name=item.stamp:sub(1,19)..' - '..item.stamp:sub(21)}
-        rr.session=current
+    if current and current.game==game and now-current.last<(rr.idle_minutes or 30)*60e9 then
+        return current
     end
-    current.last=now
-    local request=rr.request
-    rr.request=nil
-    item.category=request and request.expires>now and request.name or ''
-    item.session=current.name
-    item.origin_source=rr.source_name or ''
-    -- An ordinary OBS save can arrive while the user is halfway through
-    -- editing a pattern. Never freeze an invalid draft into the queue.
-    item.layout=rr.layout and rr.valid_layout(rr.layout) and rr.layout or ''
+    return {game=game,name=stamp:sub(1,19)..' - '..stamp:sub(21)}
+end
+-- Only an existing custom format can request a session. Normal saves
+-- allocate no session state and cannot be tagged by a stale hotkey.
+local function legacy_session(game,stamp,layout,template,commit)
+    if not (layout:find('{session}',1,true) or template:find('{session}',1,true)) then return end
+    local now=obs.os_gettime_ns()
+    local current=session_for(game,stamp,now)
+    if commit then current.last=now; rr.session=current end
+    return current.name
+end
+function rr.prepare_clip(item)
+    item.layout=rr.layout
     if item.layout=='' then item.layout=subfolder_by_date and '{game}/{year}-{month}' or '{game}' end
     item.capture_date=item.stamp:sub(1,10)
+    item.session=legacy_session(item.exe~='' and item.exe or item.folder,item.stamp,item.layout,rr.template,true)
+    item.origin_source=rr.source_name or ''
 end
-function rr.sample_path(folder,layout,template)
+function rr.sample_path(folder,layout,template,base,category,game)
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial+1)
-    local sample={stamp=stamp,original='Replay.mkv',capture_date=stamp:sub(1,10),
-        layout=layout or rr.layout,session=rr.session and rr.session.name or stamp:sub(1,19)..' - '..stamp:sub(21)}
-    local dir,why=rr.clip_dir(sample,folder,destination_base_dir~='' and destination_base_dir or '…')
+    local sample={stamp=stamp,original='Replay.mkv',capture_date=stamp:sub(1,10),category=category,
+        layout=layout or rr.layout,session=legacy_session(game,stamp,layout or rr.layout,template or rr.template)}
+    local dir,why=rr.clip_dir(sample,folder,base or (destination_base_dir~='' and destination_base_dir or '…'))
     if not dir then return why end
     return join(dir,rr.filename(sample,folder,template))
 end
 
--- A single outstanding categorized save avoids assigning a later replay to
--- a stale request. OBS does not provide a correlation id for save requests.
-function rr.request_replay(index)
-    if not loaded or not storage_ok or config_error~='' then
-        note(tr('Check ReplayRoute settings and storage','Revisa los ajustes y el almacenamiento'));return false
-    end
-    if not obs.obs_frontend_replay_buffer_active() then
-        note(tr('Start the replay buffer first','Inicia primero el búfer de reproducción')); return false
-    end
-    local now=obs.os_gettime_ns()
-    if rr.request and rr.request.expires>now then
-        note(tr('Waiting for the previous replay','Esperando el replay anterior'));return false
-    end
-    rr.request={name=rr.categories[index],expires=now+15e9}
-    local ok=pcall(obs.obs_frontend_replay_buffer_save)
-    if not ok then rr.request=nil; note(tr('Replay request failed','Error al solicitar el replay')) end
-    return ok
+-- Keep the original key id so existing detection shortcuts survive updates.
+local function test_key(pressed)
+    if pressed and loaded then note(rr.test_detection(),true) end
 end
-rr.hotkeys={}
+local test_key_id
 function rr.register_keys(s)
     if not obs.obs_hotkey_register_frontend then return end
-    for i=1,4 do
-        local index=i
-        local key='rr_key_'..i
-        local label=i==4 and tr('Test detection','Probar detección') or
-            tr('Save category ','Guardar categoría ')..i..' · '..rr.categories[i]
-        local function callback(pressed)
-            if not pressed or not loaded then return end
-            if index==4 then note(rr.test_detection()) else rr.request_replay(index) end
-        end
-        local id=obs.obs_hotkey_register_frontend('ReplayRoute.'..key,'ReplayRoute · '..label,callback)
-        if id and id~=obs.OBS_INVALID_HOTKEY_ID then
-            rr.hotkeys[key]={id=id,callback=callback}
-            local a=obs.obs_data_get_array(s,key)
-            if a then obs.obs_hotkey_load(id,a);obs.obs_data_array_release(a) end
-        end
+    local id=obs.obs_hotkey_register_frontend('ReplayRoute.rr_key_4',
+        'ReplayRoute · '..tr('Test detection','Probar detección'),test_key)
+    if id and id~=obs.OBS_INVALID_HOTKEY_ID then
+        test_key_id=id
+        local a=obs.obs_data_get_array(s,'rr_key_4')
+        if a then obs.obs_hotkey_load(id,a);obs.obs_data_array_release(a) end
     end
 end
 function rr.save_keys(s)
-    for key,k in pairs(rr.hotkeys) do
-        local a=obs.obs_hotkey_save(k.id)
-        if a then obs.obs_data_set_array(s,key,a);obs.obs_data_array_release(a) end
-    end
+    if not test_key_id then return end
+    local a=obs.obs_hotkey_save(test_key_id)
+    if a then obs.obs_data_set_array(s,'rr_key_4',a);obs.obs_data_array_release(a) end
 end
 function rr.unregister_keys()
-    for _,k in pairs(rr.hotkeys) do obs.obs_hotkey_unregister(k.callback) end
-    rr.hotkeys={}
+    if test_key_id then obs.obs_hotkey_unregister(test_key);test_key_id=nil end
 end
 
--- No console, spawned helper or source added to the composition. The shell
--- owns the notification. Keep only a temporary tray icon on the OBS window.
-if not pcall(ffi.typeof,'RR_NOTIFYICONDATAW') then
-    ffi.cdef[[
-    typedef struct {
-        DWORD cbSize; HWND hWnd; DWORD uID,uFlags,uCallbackMessage; HANDLE hIcon;
-        wchar_t szTip[128]; DWORD dwState,dwStateMask; wchar_t szInfo[256];
-        DWORD uTimeout; wchar_t szInfoTitle[64]; DWORD dwInfoFlags;
-        unsigned char guidItem[16]; HANDLE hBalloonIcon;
-    } RR_NOTIFYICONDATAW;
-    BOOL Shell_NotifyIconW(DWORD,RR_NOTIFYICONDATAW*);
-    intptr_t ShellExecuteW(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,int);
-    BOOL MessageBeep(unsigned int);
-    DWORD GetCurrentProcessId(void);
-    HWND GetTopWindow(HWND);
-    HWND GetWindow(HWND,unsigned int);
-    BOOL IsWindowVisible(HWND);
-    HANDLE LoadIconW(HANDLE,LPCWSTR);
-    ]]
-end
+ffi.cdef[[intptr_t ShellExecuteW(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,int);]]
 local shell32=ffi.load('shell32')
-local function clear_notice()
-    obs.timer_remove(clear_notice)
-    if rr.notice then shell32.Shell_NotifyIconW(2,rr.notice);rr.notice=nil end
-end
-function rr.stop_notice() if rr.notice then clear_notice() end end
-local function notify_window()
-    local pid=ffi.new('DWORD[1]')
-    local hwnd=user32.GetTopWindow(nil)
-    local owner=kernel32.GetCurrentProcessId()
-    local hidden
-    for _=1,2048 do
-        if hwnd==nil then break end
-        user32.GetWindowThreadProcessId(hwnd,pid)
-        if pid[0]==owner then
-            if user32.IsWindowVisible(hwnd)~=0 then return hwnd end
-            hidden=hidden or hwnd
-        end
-        hwnd=user32.GetWindow(hwnd,2)
-    end
-    return hidden -- OBS can be minimized to the system tray.
-end
-function rr.notify(item,success)
-    local mode=rr.notification
-    if not mode or mode=='off' or (mode=='errors' and success) then return end
-    if mode=='sound' then user32.MessageBeep(success and 64 or 48);return end
-    local hwnd=notify_window()
-    if not hwnd then return end
-    clear_notice()
-    local data=ffi.new('RR_NOTIFYICONDATAW')
-    data.cbSize=ffi.sizeof(data);data.hWnd=hwnd;data.uID=0x525233
-    data.uFlags=18 -- NIF_ICON | NIF_INFO
-    data.hIcon=user32.LoadIconW(nil,ffi.cast('LPCWSTR',32512))
-    data.dwInfoFlags=bit.bor(success and 1 or 2,16) -- NIIF_NOSOUND
-    local title='ReplayRoute · '..(success and tr('Saved','Guardado') or tr('Blocked','Bloqueado'))
-    local info=success and ((item.folder~='' and item.folder or default_folder)..'\n'..get_filename_from_path(item.src))
-        or (item.error or '')
-    local wide=to_wide(info)
-    if not wide then return end
-    ffi.copy(data.szInfo,wide,math.min(ffi.sizeof(wide),510))
-    local header=to_wide(title)
-    ffi.copy(data.szInfoTitle,header,math.min(ffi.sizeof(header),126))
-    if shell32.Shell_NotifyIconW(0,data)~=0 then rr.notice=data;obs.timer_add(clear_notice,10000) end
-end
 function rr.open_last_folder()
     local item=rr.last_available()
     if not item then return false end
@@ -1279,9 +1362,52 @@ function rr.open_last_folder()
 end
 
 -- src/queue.lua
--- A non-nil reservation table is a read-only preview. Allocate names in the
--- same order as the queue, including collisions within the proposed batch.
-local function destination(item,reserved)
+-- Keep the timer and path reservations independent of the size of the
+-- review history. Rows are still checkpointed in their original order.
+local active,by_source,indexed={},{},0
+local function index_row(item)
+    by_source[key(item.src)]=item
+    indexed=indexed+1
+    if unsettled[item.phase] then active[#active+1]=item end
+end
+function rr.reindex()
+    active,by_source,indexed={},{},0
+    for _,item in ipairs(queue) do index_row(item) end
+end
+local function remove_row(item)
+    for i=#queue,1,-1 do
+        if queue[i]==item then
+            table.remove(queue,i)
+            rr.reindex()
+            return
+        end
+    end
+end
+local function active_paths(except)
+    local paths={}
+    for _,row in ipairs(active) do
+        if row~=except then
+            paths[key(row.src)]=true
+            if present(row.dst) then paths[key(row.dst)]=true end
+        end
+    end
+    return paths
+end
+-- Retire any stale receipt at the newly verified destination. An interrupted
+-- operation may have been followed by a different recording at its source.
+local function settle(item)
+    local src,dst=key(item.src),key(item.dst)
+    local old=by_source[dst]
+    if old and old~=item and not unsettled[old.phase] then remove_row(old) end
+    for i,entry in ipairs(active) do
+        if entry==item then table.remove(active,i); break end
+    end
+    by_source[src]=nil
+    by_source[dst]=item
+    item.src=item.dst;item.dst='';item.base=''
+end
+
+local function destination(item,preview)
     local folder=item.folder~='' and item.folder or default_folder
     local base=rr.base(item)
     if not valid_base(base) or not safe_folder(folder) then return nil,tr('Invalid destination','Destino no válido') end
@@ -1289,27 +1415,24 @@ local function destination(item,reserved)
     if not dir then return nil,why end
     if kernel32.GetDriveTypeW(to_wide(base:sub(1,3)))==4 then return nil,tr('Network drive: choose a local destination','Unidad de red: usa una ruta local') end
     -- Never allow cross-volume copying in OBS's timer callback.
-    if item.src:sub(1,2):lower()~=dir:sub(1,2):lower() then return nil,tr('Different drive. Use OBS folder and retry','Unidad distinta. Usa la carpeta de OBS y reintenta') end
+    if item.src:sub(1,2):lower()~=dir:sub(1,2):lower() then
+        return nil,tr('Different drive. Use the OBS folder, then select Retry with current destination.',
+            'Unidad distinta. Usa la carpeta de OBS y elige Reintentar con destino actual.')
+    end
     if not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
     local name=item.name and item.name~='' and item.name or get_filename_from_path(item.src)
     if not safe_folder(name) then return nil,tr('Invalid filename','Nombre de archivo no válido') end
-    if not reserved then
+    if not preview then
         local ok,err=mkdir(dir)
         if not ok then return nil,err end
     end
     local stem,ext=name:match('^(.*)(%.[^.]*)$'); stem=stem or name; ext=ext or ''
     local source=key(item.src)
-    local stem_key=key(join(dir,name))
-    -- Identical templates are common when a batch uses only {game}.
-    -- Avoid rescanning every earlier reservation for each subsequent row.
-    if reserved then reserved.cursor=reserved.cursor or {} end
-    for n=reserved and reserved.cursor[stem_key] or 0,9999 do
-        local path=dir..'\\'..stem..(n==0 and '' or ' ('..n..')')..ext
+    local active_paths_now=active_paths(item)
+    for n=0,9999 do
+        local path=join(dir,stem..(n==0 and '' or ' ('..n..')')..ext)
         local k=key(path)
-        if (not reserved or not reserved[k]) and (k==source or not exists(path)) then
-            if reserved then reserved[k]=true;reserved.cursor[stem_key]=n+1 end
-            return path,nil,n>0
-        end
+        if k==source or (not active_paths_now[k] and not exists(path)) then return path end
     end
     return nil,tr('Too many filename collisions','Demasiados nombres repetidos')
 end
@@ -1319,7 +1442,6 @@ local function fail(item,message,permanent)
     item.next=os.time()+math.min(60,2^item.attempts)
     note(get_filename_from_path(item.src)..': '..message..' ['..item.phase..']')
     persist()
-    if item.phase=='blocked' then rr.notify(item,false) end
 end
 local function trim_completed(rows)
     local count=0
@@ -1327,7 +1449,9 @@ local function trim_completed(rows)
     if count<=100 then return end
     local keep=1
     for _,item in ipairs(rows) do
-        if item.phase=='done' and (not item.undo_from or item.undo_from=='') and count>100 then count=count-1
+        if item.phase=='done' and not present(item.undo_from) and count>100 then
+            count=count-1
+            if rows==queue then by_source[key(item.src)]=nil;indexed=indexed-1 end
         else
             rows[keep]=item
             keep=keep+1
@@ -1349,14 +1473,6 @@ function rr.bound_auto(rows)
         end
     end
 end
--- Keep the file identity independently of undo history. Legacy v2 rows can
--- supply a signature, or acquire their first identity on their next move.
-local function present(s) return s and s~='' end
-local function expected_id(row)
-    if present(row.file_id) then return row.file_id end
-    if present(row.signature) then return row.signature end
-end
-
 -- The operation sequence is unique across reloads, including pending groups.
 local sequence
 local function next_sequence()
@@ -1453,13 +1569,13 @@ function rr.undo_groups()
     return result
 end
 
--- "Last moved clip" always means the most recent move, even when it has
--- since been undone. Older operations remain explicitly selectable.
+-- Undoing a move exposes the previous receipt. Do not skip a newer
+-- receipt just because its file is missing, locked, or has changed.
 function rr.last()
     local row,last=nil,-1
     for _,r in ipairs(queue) do
-        local seq=tonumber(r.seq) or (present(r.undo_from) and 0 or -1)
-        if seq>last then row,last=r,seq end
+        local seq=tonumber(r.seq) or 0
+        if present(r.undo_from) and seq>last then row,last=r,seq end
     end
     if row and present(row.undo_from) and present(row.signature) then return row end
 end
@@ -1469,13 +1585,19 @@ function rr.last_available()
 end
 
 local function complete(item)
-    if key(item.src)~=key(item.dst) then
-        local actual=rr.identity(item.dst)
-        item.file_id=rr.after_rename(expected_id(item),actual) or expected_id(item) or actual
-        remember_move(item)
+    local verified=rr.after_rename(expected_id(item),rr.identity(item.dst))
+    if not verified then
+        -- Keep both paths reserved. An explicit retry can verify a delayed
+        -- destination without repeating a rename that already succeeded.
+        if key(item.src)==key(item.dst) then item.dst='' end
+        fail(item,tr('Cannot confirm the moved file. Check the destination and retry.',
+            'No se pudo verificar el archivo movido. Revisa el destino y reintenta.'),true)
+        return false
     end
-    item.batch=''
-    item.src=item.dst; item.dst=''; item.error=''; item.attempts=0
+    item.file_id=verified
+    if key(item.src)~=key(item.dst) then remember_move(item) end
+    settle(item)
+    item.batch='';item.error='';item.attempts=0
     item.phase=item.folder=='' and 'unclassified' or (item.routing=='auto' and 'auto_routed' or 'done')
     if item.routing=='auto' and not game_rules[item.exe] and settings_ref and config_error=='' then
         learned[item.exe]=item.folder
@@ -1486,7 +1608,15 @@ local function complete(item)
     note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason))
     if item.phase=='auto_routed' then rr.bound_auto(queue) end
     trim_completed(queue)
-    if persist() then rr.notify(item,true) end
+    return persist()
+end
+
+-- A completed rename can be followed by a new capture at the old path
+-- before the journal is replayed. An inaccessible source or a second hard
+-- link to the same file does not prove that the rename completed.
+local function left_source(src,actual,expected)
+    if actual then return not rr.after_rename(expected,actual) end
+    return rr.gone(src)
 end
 
 -- Journal the destination for every member before moving the first clip.
@@ -1498,19 +1628,25 @@ function rr.finish_undo(item)
         note(tr('Undo paused: drive unavailable','Deshacer en pausa: unidad no disponible'))
         return false
     end
-    if rr.identity(src)==expected then
+    local actual=rr.identity(src)
+    if actual==expected then
         local parent=rr.parent(dst)
-        if exists(dst) or not same_volume(src,parent) or not mkdir(parent)
+        if exists(dst) or active_paths(item)[key(dst)] or not same_volume(src,parent) or not mkdir(parent)
             or rr.identity(src)~=expected or kernel32.MoveFileExW(to_wide(src),to_wide(dst),0)==0 then
             note(tr('Undo paused: check the original path or file lock','Deshacer en pausa: revisa la ruta original o el bloqueo'))
             return false
         end
-    elseif not rr.gone(src) or not rr.after_rename(expected,rr.identity(dst)) then
+    elseif not left_source(src,actual,expected) then
         note(tr('Undo paused: file changed or unavailable','Deshacer en pausa: archivo modificado o no disponible'))
         return false
     end
-    expected=rr.after_rename(expected,rr.identity(dst)) or expected
-    item.src=dst;item.dst='';item.undo_from='';item.undo_batch='';item.signature=''
+    expected=rr.after_rename(expected,rr.identity(dst))
+    if not expected then
+        note(tr('Undo paused: check the restored file and retry','Deshacer en pausa: revisa el archivo restaurado y reintenta'))
+        return false
+    end
+    settle(item)
+    item.undo_from='';item.undo_batch='';item.signature=''
     item.file_id=expected;item.next=0
     item.phase='undone';item.routing='';item.error='';item.name=''
     local seq,id,path,rest=(item.undo_stack or ''):match('^(%d+)|(%d+)|([^\n]+)\n(.*)$')
@@ -1523,8 +1659,9 @@ function rr.finish_undo(item)
 end
 
 function rr.resume_undo()
+    rr.reindex()
     local first
-    for _,row in ipairs(queue) do
+    for _,row in ipairs(active) do
         if row.phase=='undoing' then row.next=0;first=first or row end
     end
     if first and storage_ok then rr.finish_undo(first) end
@@ -1532,7 +1669,7 @@ end
 
 local function begin_undo(rows)
     if not loaded or not storage_ok or #rows==0 then return false end
-    local reserved,phases={},{}
+    local reserved,phases=active_paths(),{}
     for _,item in ipairs(rows) do
         local path=item.undo_from
         if not can_undo(item) or not rr.local_path(item.src) or rr.identity(item.src)~=item.signature
@@ -1551,6 +1688,7 @@ local function begin_undo(rows)
         for _,row in ipairs(rows) do row.phase=phases[row];row.dst='' end
         return false
     end
+    rr.reindex()
     local done=rr.finish_undo(rows[1])
     if #rows>1 then schedule() end
     return done
@@ -1562,10 +1700,14 @@ function rr.undo_batch(id)
     note(tr('Choose an available operation','Elige una operación disponible'))
     return false
 end
-function rr.undo()
+function rr.undo(seq,src)
     if not loaded or not storage_ok then return end
     local item=rr.last()
     if not item then note(tr('No move to undo','Sin movimientos para deshacer'));return end
+    if seq and (tostring(item.seq or '0')~=tostring(seq) or item.src~=src) then
+        note(tr('Last move changed. Review it before undoing.','Cambió el último movimiento. Revísalo antes de deshacer.'))
+        return false
+    end
     if item.phase=='undoing' then return rr.finish_undo(item) end
     return begin_undo({item})
 end
@@ -1579,7 +1721,7 @@ local function queued(item)
 end
 local function queue_state(now)
     local waiting=false
-    for _,item in ipairs(queue) do
+    for _,item in ipairs(active) do
         if queued(item) then
             if item.next<=now then return true,true end
             waiting=true
@@ -1610,16 +1752,24 @@ local function move_one(item)
         return fail(item,tr('Drive unavailable: ','Unidad no disponible: ')..src:sub(1,2),true)
     end
     local actual=rr.identity(src)
-    if item.phase=='moving' and not exists(src) then
-        if rr.gone(src) and present(item.dst) and rr.local_path(item.dst) then
-            local moved=rr.identity(item.dst)
-            if moved and (not expected or rr.after_rename(expected,moved)) then
-                complete(item)
-                prune_empty_dirs(src,item)
-                return
-            end
+    if expected=='?' then
+        return fail(item,tr('Original identity unavailable. Confirm this file in Fix and undo.',
+            'No se pudo identificar el original. Confirma este archivo en Corregir y deshacer.'),true)
+    end
+    if item.phase=='moving' then
+        if not present(item.dst) or not rr.local_path(item.dst) then
+            return fail(item,tr('Destination unavailable','Destino no disponible'),true)
         end
-        return fail(item,tr('Source missing. Inspect before retrying.','Origen no disponible. Revisa el archivo antes de reintentar.'),true)
+        if expected and rr.after_rename(expected,rr.identity(item.dst)) then
+            if not left_source(src,actual,expected) then return changed_source(item) end
+            if complete(item) and not actual then prune_empty_dirs(src,item) end
+            return
+        end
+        -- A legacy job without an identity can only resume before rename.
+        if not expected and not rr.gone(item.dst) then return changed_source(item) end
+        if not exists(src) then
+            return fail(item,tr('Source missing. Inspect before retrying.','Origen no disponible. Revisa el archivo antes de reintentar.'),true)
+        end
     end
     if not exists(src) then
         return fail(item,tr('Source unavailable. Check the drive and permissions','Origen no disponible. Revisa la unidad y los permisos'),true)
@@ -1638,10 +1788,14 @@ local function move_one(item)
     if not rr.persist_intent(item) then return end -- durable intent before rename
     -- Re-check after writing the journal. Never replace a destination,
     -- and never perform a cross-volume copy in OBS's callback.
-    if rr.identity(src)~=actual then item.dst='';return changed_source(item) end
+    local checked=rr.identity(src)
+    if not checked then
+        item.dst=''
+        return fail(item,tr('Cannot verify file identity','No se puede verificar la identidad del archivo'),false)
+    end
+    if checked~=actual then item.dst='';return changed_source(item) end
     if kernel32.MoveFileExW(to_wide(src),to_wide(dst),0)~=0 then
-        complete(item)
-        prune_empty_dirs(src,item)
+        if complete(item) then prune_empty_dirs(src,item) end
     else
         local code=tonumber(kernel32.GetLastError())
         item.dst=''
@@ -1652,7 +1806,7 @@ end
 process_queue=function()
     if not storage_ok or config_error~='' then stop_queue_timer(); return false end
     local now=os.time()
-    for _,item in ipairs(queue) do
+    for _,item in ipairs(active) do
         if queued(item) and item.next<=now then
             if item.phase=='undoing' then rr.finish_undo(item)
             else move_one(item) end
@@ -1670,58 +1824,67 @@ end
 
 local function enqueue(path)
     path=norm(path)
+    if indexed~=#queue then rr.reindex() end
     local incoming=rr.local_path(path) and rr.identity(path) or nil
     local k=key(path)
-    for i,item in ipairs(queue) do
-        if key(item.src)==k then
-            -- Suppress duplicate OBS events for this exact file. A new replay
-            -- with the same name must be detected and queued from scratch.
-            local old=expected_id(item)
-            if not incoming or incoming==old or item.phase=='undoing' then return end
-            if item.phase=='moving' or present(item.dst) then
-                -- A crash can leave a completed rename journalled as moving.
-                -- Reconcile it only if the destination holds the old clip.
-                if not old or not present(item.dst) or not rr.local_path(item.dst) or not rr.after_rename(old,rr.identity(item.dst)) then
-                    note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
-                    return
-                end
-                complete(item)
-            else
-                table.remove(queue,i)
-            end
-            note(tr('New recording at previous path: ','Grabación nueva en la ruta anterior: ')..path)
-            break
+    for _,row in ipairs(active) do
+        if present(row.dst) and key(row.dst)==k then
+            note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
+            return
         end
-        if key(item.original)==k and not exists(path) then return end
+    end
+    local previous=by_source[k]
+    if previous then
+        -- A new recording can reuse a filename. A missing original identity
+        -- cannot prove this is a new file, even on a duplicate OBS event.
+        local old=expected_id(previous)
+        if not incoming or incoming==old or old=='?' or previous.phase=='undoing' then return end
+        if previous.phase=='moving' or present(previous.dst) then
+            if not old or not left_source(path,incoming,old) or not present(previous.dst)
+                or not rr.local_path(previous.dst) or not rr.after_rename(old,rr.identity(previous.dst)) then
+                note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
+                return
+            end
+            if not complete(previous) then return end
+        else
+            remove_row(previous)
+        end
+        note(tr('New recording at previous path: ','Grabación nueva en la ruta anterior: ')..path)
+    elseif not incoming and not exists(path) then
+        for _,row in ipairs(queue) do if key(row.original)==k then return end end
     end
     rr.last_dir=rr.parent(path)
     if rr.auto then destination_base_dir=rr.last_dir end
-    rr.probe=''
+    rr.clear_probe()
     local exe,folder,why,routing=detect()
     rr.serial=rr.serial+1
     if settings_ref then obs.obs_data_set_int(settings_ref,'rr_serial',rr.serial) end
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial)
     local item={src=path,original=path,dst='',exe=exe,folder=folder or '',reason=why,file_id=incoming or '?',
         phase='pending',error='',attempts=0,next=0,month=stamp:sub(1,7),routing=routing or '',stamp=stamp}
+    item.base=config_error=='' and rr.current_base(item) or ''
     rr.prepare_clip(item)
     if rr.template~='' and rr.valid_template(rr.template) then
         item.name_template=rr.template
         item.name=rr.filename(item,folder or default_folder,item.name_template)
     end
     table.insert(queue,item)
+    index_row(item)
     note(tr('Queued: ','En cola: ')..path..' | '..rr.translate(why)..' | '..exe)
-    if persist() then schedule() end
+    local ok
+    if previous then ok=persist() else ok=rr.persist_new(item) end
+    if ok then schedule() end
 end
 local function prune_missing_clips()
     if not loaded or not storage_ok then return false end
     rr.update_base()
     local base=norm(destination_base_dir)
-    -- Only prune already-delivered/reclassifiable entries when Base folder is mounted, so disconnected drives do not drop history.
+    -- Never forget an undo target just because its file disappeared.
     if not rr.local_path(base) or not directory(base) then return false end
     local write_idx,changed=1,false
     for i=1,#queue do
         local item=queue[i]
-        if (item.phase=='unclassified' or item.phase=='auto_routed' or item.phase=='review' or item.phase=='undone') and item.src and item.src~='' and rr.gone(item.src) then
+        if not present(item.undo_from) and (item.phase=='unclassified' or item.phase=='auto_routed' or item.phase=='review' or item.phase=='undone') and present(item.src) and rr.gone(item.src) then
             changed=true
         else
             if write_idx~=i then queue[write_idx]=item end
@@ -1730,21 +1893,13 @@ local function prune_missing_clips()
     end
     for i=#queue,write_idx,-1 do queue[i]=nil end
     if not changed then return false end
+    rr.reindex()
     return persist()
 end
--- Use the template in effect at capture time. A later preference change
--- must not rewrite a clip's original date, sequence, or extension.
-local function reclassify(item,folder,batch)
-    if rr.rename_on_change and present(item.name_template) and item.name_template:find('{game}',1,true) then
-        item.name=rr.filename(item,folder,item.name_template)
-    elseif item.phase~='pending' and item.phase~='blocked' then
-        item.name=get_filename_from_path(item.src)
-    end
-    item.folder=folder;item.routing='';item.phase='pending'
-    item.attempts=0;item.next=0;item.skip_rule='';item.batch=batch or ''
-end
-
+-- A correction affects only the chosen clip. Preserve the original
+-- capture's name format, timestamp, counter, and extension.
 function rr.assign(item,folder)
+    if not loaded or not storage_ok or config_error~='' or not safe_folder(folder) then return false end
     if present(item.dst) then
         note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
         return false
@@ -1757,110 +1912,71 @@ function rr.assign(item,folder)
         return false
     end
     item.file_id=actual
-    reclassify(item,folder)
+    if rr.rename_on_change~=false and present(item.name_template) and item.name_template:find('{game}',1,true) then
+        item.name=rr.filename(item,folder,item.name_template)
+    elseif item.phase~='pending' and item.phase~='blocked' then
+        item.name=get_filename_from_path(item.src)
+    end
+    item.base=rr.current_base(item)
+    item.folder=folder;item.routing='';item.phase='pending'
+    item.attempts=0;item.next=0;item.batch='';item.error=''
     item.reason=tr('Manual assignment','Asignación manual')
+    rr.reindex()
     return true
 end
 
-local function rule_target(item,rules)
-    local folder=rules[item.exe]
-    if not folder or folder==item.folder or folder==item.skip_rule or present(item.dst) then return end
-    if item.phase=='unclassified' or item.phase=='auto_routed'
-        or ((item.phase=='pending' or item.phase=='blocked') and (item.folder=='' or item.routing=='auto')) then
-        return folder
+-- A retry never learns, changes a destination, or silently adopts an
+-- unverified recording. These two actions require an explicit selection.
+local function retry_one(item)
+    item.phase=present(item.dst) and 'moving' or 'pending'
+    item.attempts=0;item.next=0;item.error=''
+end
+local function selectable_block(item)
+    return loaded and storage_ok and config_error=='' and item and item.phase=='blocked'
+        and not present(item.dst) and by_source[key(item.src)]==item
+end
+function rr.confirm_file(item,id)
+    if not selectable_block(item) or item.file_id~='?' or not present(id)
+        or not rr.local_path(item.src) or rr.identity(item.src)~=id then
+        note(tr('File changed or unavailable. Review again.','El archivo cambió o no está disponible. Revísalo de nuevo.'))
+        return false
     end
+    item.file_id=id
+    retry_one(item)
+    if not persist() then return false end
+    schedule()
+    return true
 end
-
-local function preview_rule(item,folder,reserved)
-    if not rr.local_path(norm(item.src)) then return end
-    local identity=rr.identity(item.src)
-    local expected=expected_id(item)
-    if not identity or (expected and expected~=identity) then return end
-    local preview={}
-    for k,v in pairs(item) do preview[k]=v end
-    reclassify(preview,folder)
-    return identity,destination(preview,reserved)
+function rr.redirect(item)
+    if not selectable_block(item) or item.file_id=='?' then return false end
+    local base=rr.current_base(item)
+    if not valid_base(base) or key(base)==key(rr.base(item)) then return false end
+    item.base=base
+    retry_one(item)
+    if not persist() then return false end
+    schedule()
+    return true
 end
-
-function rr.preview_rules(rules)
-    local plan={count=0,unavailable=0,conflicts=0,examples={},targets={}}
-    local reserved,details={},{}
-    for _,item in ipairs(queue) do
-        local folder=rule_target(item,rules)
-        if folder then
-            local identity,dst,why,collision=preview_rule(item,folder,reserved)
-            details[#details+1]=table.concat({item.src,identity or '',dst or '',why or ''},'|')
-            if dst then plan.targets[item]={identity=identity,folder=folder} end
-            if not dst then
-                plan.unavailable=plan.unavailable+1
-            elseif key(dst)~=key(item.src) then
-                plan.count=plan.count+1
-                if collision then plan.conflicts=plan.conflicts+1 end
-                if #plan.examples<3 then
-                    plan.examples[#plan.examples+1]=get_filename_from_path(item.src)..' → '..dst
-                end
-            end
-        end
-    end
-    plan.text=string.format(tr('%d to move · %d unavailable · %d name conflicts',
-        '%d para mover · %d no disponibles · %d conflictos de nombre'),
-        plan.count,plan.unavailable,plan.conflicts)
-    for _,line in ipairs(plan.examples) do plan.text=plan.text..'\n'..line end
-    plan.key=table.concat(details,'\n')
-    return plan
-end
-
--- "Future clips only" is a per-rule exception. Preserve existing tracking,
--- including offline rows, across restarts and later edits to unrelated games.
-function rr.freeze_rules(rules)
-    if not loaded or not storage_ok then return false end
-    local changes={}
-    for _,item in ipairs(queue) do
-        local folder=rule_target(item,rules)
-        if folder then
-            changes[item]=item.skip_rule or ''
-            item.skip_rule=folder
-        end
-    end
-    if not next(changes) or persist() then return true end
-    for item,previous in pairs(changes) do item.skip_rule=previous end
-    return false
-end
-
-local function retry(blocked_only,rules_only,plan)
+local function retry()
     if not loaded or config_error~='' then return end
     if not storage_ok and not persist() then return end
-    prune_missing_clips()
-    if not storage_ok then return end
-    local batch,reserved=nil,{}
-    for _,item in ipairs(queue) do
-        local folder=not blocked_only and rule_target(item,game_rules)
-        -- Use exactly the rows checked on the confirmation click. The timer
-        -- checks identity and collision-safe destination again before moving.
-        local identity
-        if folder and plan then
-            local target=plan.targets[item]
-            if target and target.folder==folder then identity=target.identity end
-        elseif folder then
-            local actual,dst=preview_rule(item,folder,reserved)
-            if dst then identity=actual end
-        end
-        if identity then
-            batch=batch or next_sequence()
-            item.file_id=identity
-            reclassify(item,folder,batch)
-        elseif not rules_only then
-            if item.phase=='undoing' then item.next=0
-            elseif item.phase=='blocked' and not rr.unavailable(item) then
-                item.phase=present(item.dst) and 'moving' or 'pending'
-                item.attempts=0;item.next=0
-            end
+    if indexed~=#queue then rr.reindex() end
+    local changed=false
+    for _,item in ipairs(active) do
+        if item.phase=='undoing' then item.next=0;changed=true
+        elseif item.phase=='blocked' and item.file_id~='?' and not rr.unavailable(item) then
+            retry_one(item);changed=true
         end
     end
-    if persist() then schedule() end
+    if not changed or persist() then schedule() end
 end
 
 -- src/events.lua
+function rr.clear_probe()
+    if rr.feedback==rr.probe then rr.feedback=nil end
+    if status==rr.probe then status='' end
+    rr.probe=''; rr.probe_exe=nil
+end
 local function sync_visible()
     obs.timer_remove(sync_visible)
     if loaded then capture_targets() end
@@ -1871,7 +1987,10 @@ local function request_sync()
 end
 local function on_visibility_change(data)
     local source=obs.calldata_source(data,'source')
-    if source and obs.obs_source_get_id(source)=='game_capture' then
+    local kind=source and (obs.obs_source_get_unversioned_id or obs.obs_source_get_id)(source)
+    if kind=='monitor_capture' or kind=='window_capture' then rr.clear_probe() end
+    if kind=='game_capture' then
+        rr.clear_probe()
         local watch=watches[source_key(source)]
         if watch then watch.exe=nil end
         -- Source signals can arrive mid-transition. Read the final program scene
@@ -1883,26 +2002,29 @@ local buffer_status='Not checked'
 local function verify_buffer()
     obs.timer_remove(verify_buffer)
     buffer_status=obs.obs_frontend_replay_buffer_active() and 'Active' or 'Not active: check Settings > Output and the OBS log'
-    note(tr('Replay Buffer: ','Búfer: ')..rr.translate(buffer_status))
+    note(tr('Replay Buffer: ','Búfer: ')..rr.translate(buffer_status),true)
 end
 local function start_buffer()
     obs.timer_remove(start_buffer)
     if auto_start_replay_buffer and not obs.obs_frontend_replay_buffer_active() then
-        obs.obs_frontend_replay_buffer_start()
         buffer_status='Start requested; awaiting confirmation'
         obs.timer_add(verify_buffer,3000)
+        obs.obs_frontend_replay_buffer_start()
     else verify_buffer() end
 end
 local function on_event(event)
     if event==obs.OBS_FRONTEND_EVENT_PROFILE_CHANGED then
-        rr.request=nil;rr.session=nil;rr.last_dir=nil;rr.probe='';rr.update_base()
+        rr.session=nil;rr.last_dir=nil;rr.clear_probe();rr.update_base()
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED then
         local p=obs.obs_frontend_get_last_replay(); if p and p~='' then enqueue(p) end
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED then
-        obs.timer_remove(verify_buffer); buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'))
+        obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
+        buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'),true)
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED then
-        rr.session=nil;rr.request=nil;buffer_status='Stopped'; note(tr('Replay Buffer stopped','Búfer detenido'))
+        obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
+        rr.session=nil;buffer_status='Stopped'; note(tr('Replay Buffer stopped','Búfer detenido'),true)
     elseif event==obs.OBS_FRONTEND_EVENT_SCENE_CHANGED or event==obs.OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED then
+        rr.clear_probe()
         clear_watches()
         request_sync()
     elseif event==obs.OBS_FRONTEND_EVENT_FINISHED_LOADING then
@@ -1911,9 +2033,9 @@ local function on_event(event)
         obs.timer_add(start_buffer,1000)
     end
 end
-function rr.health()
-    rr.update_base()
-    local source,base=rr.output(),destination_base_dir
+function rr.health(base)
+    if not base then rr.update_base();base=destination_base_dir end
+    local source=rr.output()
     if base=='' then return tr('Waiting for OBS recording path','Esperando la ruta de grabación de OBS') end
     if not rr.local_path(base) then return tr('Drive unavailable. Use OBS folder.','Unidad no disponible. Usa la carpeta de OBS.') end
     if valid_base(source) and (source:sub(1,2):lower()~=base:sub(1,2):lower() or not same_volume(source,base)) then
@@ -1921,12 +2043,13 @@ function rr.health()
     end
     if not directory(base) then return tr('Folder will be created on save','La carpeta se creará al guardar') end
     if not valid_base(source) then return tr('Waiting for OBS recording path','Esperando la ruta de grabación de OBS') end
-    return tr('Same-volume routing','Destino en el mismo volumen')
+    return tr('Same-volume routing','Destino en el mismo volumen'),true
 end
 function rr.test_detection()
     rr.update_base()
     local exe,folder,why=detect()
-    local target=rr.sample_path(folder or default_folder)
+    rr.probe_exe=exe~='' and not rr.exclusions[exe] and executable(exe) or nil
+    local target=rr.sample_path(folder or default_folder,rr.layout,rr.template,nil,'',exe)
     local source=rr.source_name or ''
     if (rr.library_name or '')~='' then source=source..' · '..rr.library_name end
     rr.probe=tr('Test: ','Prueba: ')..(exe~='' and exe or '?')..' | '..rr.translate(why)..
@@ -1960,47 +2083,73 @@ rr.translations={
     ['No capture target or recognized foreground game']='Sin captura ni juego activo reconocido'}
 
 -- src/review.lua
-local function report()
-    local health=rr.health()
-    local lines={tr('Replay Buffer: ','Búfer: ')..rr.translate(obs.obs_frontend_replay_buffer_active() and 'Active' or buffer_status),
-        (rr.auto and tr('Automatic · ','Automática · ') or tr('Custom · ','Personalizada · '))..destination_base_dir,
-        health,status}
-    if rr.probe~='' then table.insert(lines,rr.probe) end
-    if config_error~='' then table.insert(lines,config_error) end
-    if not storage_ok then table.insert(lines,tr('STORAGE ERROR: clips remain at their source','ERROR DE ALMACENAMIENTO: revisa la cola y los permisos')) end
-    local counts,cache={},{}
-    for _,item in ipairs(queue) do
-        if not rr.unavailable(item,cache) then counts[item.phase]=(counts[item.phase] or 0)+1 end
+-- Share a single snapshot between status and controls. Never retain a
+-- file-availability check for the next refresh or file operation.
+function rr.panel_summary(view)
+    if view=='settings' then return end
+    local counts={}
+    local unavailable,drives=rr.unavailable_rows(counts)
+    return {counts=counts,unavailable=unavailable,drives=drives,last=rr.last_available()}
+end
+local function report(view,validation,summary)
+    local lines={}
+    local function add(s) lines[#lines+1]=s end
+    if not storage_ok then
+        add(tr('STORAGE ERROR · Check script folder permissions and the script log.',
+            'ERROR DE ALMACENAMIENTO · Revisa los permisos de la carpeta y el registro del script.'))
     end
-    local unavailable,drives=rr.unavailable_rows()
+    if config_error~='' and validation==nil then
+        add(tr('Moves paused · ','Movimientos en pausa · ')..config_error)
+    elseif validation and validation~='' then add(validation) end
+    local message=(not view or not storage_ok) and status or rr.feedback
+    if message and message~=rr.probe and (view~='settings' or not storage_ok) then add(message) end
+    if view=='settings' then return table.concat(lines,'\n') end
+
+    summary=summary or rr.panel_summary(view)
+    local counts,unavailable,drives=summary.counts,summary.unavailable,summary.drives
+    local pending=(counts.pending or 0)+(counts.moving or 0)+(counts.undoing or 0)
+    if view~='clips' then
+        local active=obs.obs_frontend_replay_buffer_active()
+        local state=active and 'Active' or ((buffer_status=='Active' or buffer_status=='Not checked') and 'Stopped' or buffer_status)
+        add(tr('Replay Buffer: ','Búfer: ')..rr.translate(state))
+        if state=='Stopped' then
+            add(tr('Enable Replay Buffer in Settings → Output, then start it in OBS.',
+                'Activa el búfer en Ajustes → Salida e inícialo en OBS.'))
+        end
+        local health,healthy=rr.health()
+        local last=summary.last
+        if last then
+            local game=present(last.folder) and last.folder or tr('Unclassified','Sin clasificar')
+            add(tr('Last game · ','Último juego · ')..game)
+            add(tr('Last clip · ','Último clip · ')..get_filename_from_path(last.src))
+            add(tr('Saved in · ','Guardado en · ')..rr.parent(last.src))
+        elseif active and storage_ok and config_error=='' and not counts.blocked and pending==0 and #unavailable==0 then
+            add(tr('Use Save Replay in OBS, then refresh here.','Usa Guardar repetición en OBS y pulsa Actualizar estado.'))
+        end
+        if destination_base_dir~='' and (not last or not healthy or not view) then
+            add((rr.auto and tr('Automatic · ','Automática · ') or tr('Custom · ','Personalizada · '))..destination_base_dir)
+        end
+        if not healthy then add(health) end
+        if rr.probe~='' then add(rr.probe) end
+    end
     if #unavailable>0 then
         local details={}
         for drive,n in pairs(drives) do details[#details+1]=drive..' ('..n..')' end
         table.sort(details)
-        if #details>0 then
-            table.insert(lines,tr('Drive offline: ','Unidad desconectada: ')..table.concat(details,', '))
-        end
-        table.insert(lines,tr('Unavailable clips: ','Clips no disponibles: ')..#unavailable..
-            tr(' · Reconnect and refresh or manage history below.',' · Reconecta y actualiza o revisa el historial.'))
+        if #details>0 then add(tr('Drive offline: ','Unidad desconectada: ')..table.concat(details,', ')) end
+        add(tr('Unavailable clips: ','Clips no disponibles: ')..#unavailable..
+            tr(' · Reconnect the drive and refresh.',' · Reconecta la unidad y actualiza.'))
     end
-    table.insert(lines,string.format(tr('Pending: %d | Blocked: %d | Unclassified: %d','Pendientes: %d | Bloqueados: %d | Sin clasificar: %d'),
-        (counts.pending or 0)+(counts.moving or 0)+(counts.undoing or 0),counts.blocked or 0,counts.unclassified or 0))
-    table.insert(lines,tr('Auto-routed (available for renaming): ','Automáticos: ')..(counts.auto_routed or 0))
-    local last=rr.last_available()
-    if last then table.insert(lines,tr('Last clip · ','Último clip · ')..get_filename_from_path(last.src)) end
-    if settings_ref and obs.obs_data_get_bool(settings_ref,'show_options') and obs.obs_data_get_string(settings_ref,'rr_section')=='diagnostics' then
-        table.insert(lines,string.format(tr('Local titles · %d','Títulos locales · %d'),rr.library_count or 0)..
-            (rr.library_busy and tr(' (scanning…)',' (buscando…)') or ''))
-        table.insert(lines,string.format(tr('Recent records · %d completed, %d tracked','Registros recientes · %d completados, %d en seguimiento'),
-            counts.done or 0,#queue))
-        table.insert(lines,tr('Recent history:','Historial reciente:'))
-        for i=math.max(1,#history-7),#history do
-            local line=history[i]
-            if not line:find('Source unavailable. Check the drive and permissions',1,true)
-                and not line:find('Origen no disponible. Revisa la unidad y los permisos',1,true) then
-                table.insert(lines,line)
-            end
-        end
+    local totals={}
+    if pending>0 then table.insert(totals,tr('Pending: ','Pendientes: ')..pending) end
+    if counts.blocked then table.insert(totals,tr('Blocked: ','Bloqueados: ')..counts.blocked) end
+    if counts.unclassified then table.insert(totals,tr('Unclassified: ','Sin clasificar: ')..counts.unclassified) end
+    if #totals>0 then add(table.concat(totals,' · ')) end
+    if counts.unverified then
+        add(tr('Verify the file in Fix and undo before retrying.',
+            'Comprueba el archivo en Corregir y deshacer antes de reintentar.'))
+    elseif view=='home' and (counts.unclassified or counts.blocked or #unavailable>0) then
+        add(tr('Review these files in Fix and undo.','Revisa estos archivos en Corregir y deshacer.'))
     end
     return table.concat(lines,'\n')
 end
@@ -2009,51 +2158,18 @@ local PAGE_SIZE=50
 local clip_page,clip_pages=1,1
 local previous_selection=''
 local function selectable(item,cache)
-    if rr.filter and rr.filter~='all' and item.phase~=rr.filter then return false end
-    if rr.search and rr.search~='' then
-        local haystack=table.concat({get_filename_from_path(item.src),item.exe or '',item.folder or '',
-            item.origin_source or '',item.category or ''},' '):lower()
-        if not haystack:find(rr.search,1,true) then return false end
+    if item.phase=='moving' or item.phase=='undoing' or rr.unavailable(item,cache) then return false end
+    if present(item.undo_from) and present(item.signature) then
+        return rr.local_path(item.src) and rr.identity(item.src)==item.signature
     end
-    if rr.date_filter and rr.date_filter~='' then
-        local date=item.capture_date or ''
-        if date=='' then date=(item.stamp or ''):sub(1,10) end
-        if date=='' then date=item.month or '' end
-        if date:sub(1,#rr.date_filter)~=rr.date_filter then return false end
-    end
-    return item.phase~='done' and item.phase~='moving' and item.phase~='undoing' and not rr.unavailable(item,cache)
+    return item.phase~='done'
 end
 local function reset_selection(s)
     previous_selection=''
     if s then
         obs.obs_data_set_string(s,'selected_clip','')
-        obs.obs_data_set_string(s,'manual_exe','')
+        obs.obs_data_set_string(s,'rr_clip_folder','')
     end
-end
-local function old_auto(item,month)
-    local m=(item.month or ''):match('^%d%d%d%d%-(%d%d)$')
-    return item.phase=='auto_routed' and m and m>='01' and m<='12' and item.month<month
-end
-local function confirm_old()
-    if not loaded then return end
-    local rows,month,confirmed={},os.date('%Y-%m'),0
-    for _,item in ipairs(queue) do
-        if old_auto(item,month) and rr.local_path(norm(item.src)) and exists(item.src) then
-            local copy={}
-            for k,v in pairs(item) do copy[k]=v end
-            copy.phase='done'; copy.routing=''
-            table.insert(rows,copy)
-            confirmed=confirmed+1
-        else
-            table.insert(rows,item)
-        end
-    end
-    if confirmed==0 then return end
-    trim_completed(rows)
-    if not persist(rows) then return end
-    for i=#queue,1,-1 do queue[i]=nil end
-    for i,item in ipairs(rows) do queue[i]=item end
-    note(string.format(tr('Confirmed folders for %d older clips','Carpetas confirmadas para %d clips'),confirmed))
 end
 
 -- Capture the exact set shown on the first click. A newly disconnected
@@ -2091,13 +2207,14 @@ function rr.forget(all)
     if not persist(keep) then return end
     for i=#queue,1,-1 do queue[i]=nil end
     for i,item in ipairs(keep) do queue[i]=item end
+    rr.reindex()
     obs.obs_data_set_string(settings_ref,'unavailable_clip','')
     note(string.format(tr('Removed %d references. Videos unchanged.','Se quitaron %d referencias. Videos intactos.'),#targets))
 end
 
-function rr.show_unavailable(p,advanced)
-    local entries=rr.unavailable_rows()
-    local visible=advanced and #entries>0
+function rr.show_unavailable(p,clips,summary)
+    local entries=clips and (summary and summary.unavailable or rr.unavailable_rows()) or {}
+    local visible=clips and #entries>0
     if not visible then rr.confirm=nil end
     local function prop(k) return obs.obs_properties_get(p,k) end
     local list=prop('unavailable_clip')
@@ -2105,6 +2222,7 @@ function rr.show_unavailable(p,advanced)
     obs.obs_property_set_visible(prop('forget_one'),visible and not rr.confirm)
     obs.obs_property_set_visible(prop('forget_all'),visible)
     obs.obs_property_set_visible(prop('cancel_forget'),visible and rr.confirm~=nil)
+    if not clips then return end
     obs.obs_property_list_clear(list)
     if not visible then return end
     obs.obs_property_list_add_string(list,tr('Choose a reference','Elige una referencia'),'')
@@ -2121,220 +2239,168 @@ function rr.show_unavailable(p,advanced)
     obs.obs_property_set_description(prop('forget_all'),string.format(label,rr.confirm and #rr.confirm or #entries))
 end
 
-local function fill_selector(p,advanced)
-    rr.show_unavailable(p,advanced)
+local function fill_selector(p,clips,summary)
+    rr.show_unavailable(p,clips,summary)
     local page=obs.obs_properties_get(p,'clip_page')
-    local archive=obs.obs_properties_get(p,'confirm_old')
-    if not advanced then
-        obs.obs_property_set_visible(page,false)
-        obs.obs_property_set_visible(archive,false)
-        return
-    end
+    obs.obs_property_set_visible(page,false)
+    if not clips then return end
     local selector=obs.obs_properties_get(p,'selected_clip')
     local selected=settings_ref and obs.obs_data_get_string(settings_ref,'selected_clip') or ''
-    local total,old,month,selected_ok=0,0,os.date('%Y-%m'),false
-    local cache={}
-    for _,item in ipairs(queue) do
-        if selectable(item,cache) then
-            total=total+1
-            if item.src==selected then selected_ok=true end
-        end
-        if old_auto(item,month) and not rr.unavailable(item,cache) then old=old+1 end
-    end
-    if selected~='' and not selected_ok then reset_selection(settings_ref) end
-    clip_pages=math.max(1,math.ceil(total/PAGE_SIZE))
-    clip_page=math.min(clip_page,clip_pages)
-    local skip=(clip_page-1)*PAGE_SIZE
-    obs.obs_property_list_clear(selector)
-    obs.obs_property_list_add_string(selector,tr('Choose a clip','Elige un clip'),'')
-    local shown=0
+    local rows,cache,selected_index={},{},nil
     for i=#queue,1,-1 do
         local item=queue[i]
         if selectable(item,cache) then
-            if skip>0 then skip=skip-1
-            else
-                local label=get_filename_from_path(item.src)
-                if item.exe and item.exe~='' then label=label..' | '..item.exe end
-                if item.phase=='unclassified' and item.reason and item.reason~='' then label=label..' | '..rr.translate(item.reason) end
-                if item.phase=='blocked' then
-                    local err=item.error or ''
-                    if err:find('Source unavailable',1,true) or err:find('Origen no disponible',1,true)
-                        or err:find('Drive offline',1,true) or err:find('Unidad desconectada',1,true) then
-                        err=tr('Ready to retry','Listo para reintentar')
-                    end
-                    label=label..' | '..err
-                end
-                obs.obs_property_list_add_string(selector,label,item.src)
-                shown=shown+1
-                if shown==PAGE_SIZE then break end
-            end
+            rows[#rows+1]=item
+            if item.src==selected then selected_index=#rows end
         end
+    end
+    -- A new replay can push the selected clip onto the next page.
+    if selected_index then clip_page=math.ceil(selected_index/PAGE_SIZE)
+    elseif selected~='' then reset_selection(settings_ref) end
+    obs.obs_property_set_visible(selector,#rows>0)
+    if #rows==0 then
+        obs.obs_property_set_description(obs.obs_properties_get(p,'rr_guide'),
+            tr('No clips to correct. Save a replay and refresh here.','No hay clips para corregir. Guarda una repetición y actualiza el estado.'))
+    end
+    clip_pages=math.max(1,math.ceil(#rows/PAGE_SIZE))
+    clip_page=math.min(clip_page,clip_pages)
+    obs.obs_property_list_clear(selector)
+    obs.obs_property_list_add_string(selector,tr('Choose a clip','Elige un clip'),'')
+    for i=(clip_page-1)*PAGE_SIZE+1,math.min(clip_page*PAGE_SIZE,#rows) do
+        local item=rows[i]
+        local label=get_filename_from_path(item.src)
+        if present(item.exe) then label=label..' · '..item.exe end
+        if item.phase=='unclassified' then label=label..tr(' · Unclassified',' · Sin clasificar') end
+        if item.phase=='blocked' then label=label..tr(' · Blocked',' · Bloqueado') end
+        obs.obs_property_list_add_string(selector,label,item.src)
     end
     obs.obs_property_set_description(page,string.format(tr('Clip page %d/%d — %s','Página %d/%d — %s'),clip_page,clip_pages,
         clip_page==clip_pages and tr('Back to newest','Volver al inicio') or tr('Show older clips','Ver anteriores')))
     obs.obs_property_set_visible(page,clip_pages>1)
-    obs.obs_property_set_description(archive,string.format(tr('Finish tracking %d older clips','Finalizar seguimiento de %d clips anteriores'),old))
-    obs.obs_property_set_visible(archive,old>0)
 end
 
--- The editable list is a draft. Do not route a clip to a half-typed folder
--- or discard a game learned while the Scripts window was open.
-local editor_base
-local function sync_editor(s,force)
-    if force or not editor_base or obs.obs_data_get_string(s,'game_rules_editor')==editor_base then
-        editor_base=obs.obs_data_get_string(s,'game_rules_v2')
-        obs.obs_data_set_string(s,'game_rules_editor',editor_base)
+local function resume_storage()
+    -- Never checkpoint a queue that failed to load. A failed save, however,
+    -- can leave pending work in memory with no timer and no blocked row.
+    if loaded and not storage_ok and persist() then
+        note(tr('Queue saved','Cola guardada'))
+        schedule()
     end
 end
-local function collect_draft(s,exe,folder)
-    local draft,err=parse_rules(obs.obs_data_get_string(s,'game_rules_editor'))
-    if not draft then note(exe and (tr('Fix Game list first: ','Corrige la lista de juegos: ')..err) or err); return false end
-    local original=parse_rules(editor_base or '') or {}
-    for name,learned_folder in pairs(learned) do
-        if not original[name] and not draft[name] then draft[name]=learned_folder end
-    end
-    if exe then draft[exe]=folder end
-    return draft
-end
-local function apply_editor(s,exe,folder,action)
-    local draft=collect_draft(s,exe,folder)
-    if not draft then rr.preview=nil; return false end
-    if not loaded or not storage_ok then
-        note(tr('Check storage before applying rules','Revisa el almacenamiento antes de aplicar las reglas'))
-        return false
-    end
-    local plan=rr.preview_rules(draft)
-    local id=rules_text(draft)..'\n'..plan.key
-    if not action or not rr.preview or rr.preview.id~=id then
-        rr.preview={id=id,manual=exe~=nil,text=plan.text}
-        if action or plan.count>0 or plan.unavailable>0 or plan.conflicts>0 then return false end
-    end
-    if action=='future' and not rr.freeze_rules(draft) then return false end
-    rr.preview=nil
-    if exe then learned[exe]=nil end
-    obs.obs_data_set_string(s,'learned_games',rules_text(learned))
-    obs.obs_data_set_string(s,'game_rules_v2',rules_text(draft))
-    sync_editor(s,true)
-    script_update(s)
-    if action~='future' then retry(false,true,plan);flush_ready()
-    else note(tr('Rules saved for future clips','Reglas guardadas para clips nuevos')) end
-    return true
-end
-function rr.actions(p,advanced)
-    local blocked=false
-    for _,item in ipairs(queue) do if (item.phase=='blocked' and not rr.unavailable(item)) or item.phase=='undoing' then blocked=true;break end end
-    obs.obs_property_set_visible(obs.obs_properties_get(p,'retry_blocked'),blocked)
-    obs.obs_property_set_visible(obs.obs_properties_get(p,'use_obs'),not rr.auto)
-    local latest=rr.last_available()
-    obs.obs_property_set_visible(obs.obs_properties_get(p,'rr_open'),not not latest)
-    local row=advanced and latest
-    obs.obs_property_set_visible(obs.obs_properties_get(p,'last_clip'),not not row)
-    obs.obs_property_set_visible(obs.obs_properties_get(p,'undo'),not not (row and rr.local_path(row.undo_from) and not exists(row.undo_from)))
-    obs.obs_property_set_description(obs.obs_properties_get(p,'undo'),tr('Undo last move','Deshacer último movimiento')..
-        (row and ' · '..get_filename_from_path(row.src) or ''))
-end
-local function refresh_ui(p)
-    if settings_ref then sync_editor(settings_ref,false) end
-    prune_missing_clips()
-    obs.obs_property_set_description(obs.obs_properties_get(p,'status_info'),report())
-    rr.show_section(p,settings_ref)
+local function refresh_ui(p,reconcile)
+    rr.show_section(p,settings_ref,reconcile)
     return true
 end
 
 -- src/settings.lua
 function script_description()
-    return '<h2>ReplayRoute 3.0.0</h2><p>'..tr('Save a replay. Leave Base folder empty to follow OBS.',
-        'Guarda un replay. Deja la carpeta base vacía para seguir a OBS.')..'</p>'
+    return '<h2>ReplayRoute 3.7.0</h2><p>'..tr('Save a replay in OBS. ReplayRoute sorts it by game. Start on Home to check the destination.',
+        'Guarda una repetición en OBS. ReplayRoute la organiza por juego. En Inicio puedes comprobar el destino.')..'</p>'
 end
-rr.new_strings={rr_layout='',rr_category_1='Highlights',rr_category_2='Funny',
-    rr_category_3='Edit',rr_exclusions='',rr_notification='off',rr_idle='30'}
-rr.new_flags={rr_rename=true,rr_manifests=true}
 local function read_exclusions(text)
-    local result={}
+    local result,invalid={},false
     for name in text:gmatch('[^,;\r\n]+') do
         name=name:lower():match('^%s*(.-)%s*$')
         if name~='' then
-            if not executable(name) then return nil end
-            result[name]=true
+            if executable(name) then result[name]=true else invalid=true end
         end
     end
+    if invalid then return nil,result end
     return result
 end
-local function validate_options(v)
-    if not rr.valid_layout(v.rr_layout) then
-        return tr('Use {game} and up to six safe folder names separated by /.','Usa {game} y hasta seis carpetas válidas separadas por /.')
-    end
-    for i=1,3 do
-        local label=v['rr_category_'..i]
-        if not safe_folder(label) or #label>80 then
-            return tr('Invalid category name','Nombre de categoría no válido')..' '..i
-        end
-    end
-    if not read_exclusions(v.rr_exclusions) then return tr('Use .exe names for exclusions','Usa nombres .exe para las exclusiones') end
-    if not ({off=true,sound=true,visual=true,errors=true})[v.rr_notification] then return tr('Invalid notification','Aviso no válido') end
-    if not v.rr_idle:match('^%d+$') or tonumber(v.rr_idle)<1 or tonumber(v.rr_idle)>1440 then
-        return tr('Session timeout must be 1–1440 minutes','La pausa de sesión debe ser de 1 a 1440 minutos')
+function rr.preference_error(s)
+    local base=norm(obs.obs_data_get_string(s,'destination_base_dir'))
+    if base~='' and not valid_base(base) then
+        return tr('Choose a local folder or use the OBS folder.',
+            'Elige una carpeta local o usa la de OBS.')
+    elseif not read_exclusions(obs.obs_data_get_string(s,'rr_exclusions')) then
+        return tr('Enter program names ending in .exe, separated by commas.',
+            'Escribe nombres terminados en .exe y sepáralos con comas.')
+    elseif not rr.valid_layout(obs.obs_data_get_string(s,'rr_layout')) then
+        return tr('Choose a valid folder format.','Elige un formato de carpetas válido.')
+    elseif not rr.valid_template(obs.obs_data_get_string(s,'rr_template')) then
+        return tr('Choose a valid clip name format.','Elige un formato de nombre válido.')
     end
 end
 function script_defaults(s)
-    for name,value in pairs(rr.new_strings) do obs.obs_data_set_default_string(s,name,value) end
-    for name,value in pairs(rr.new_flags) do obs.obs_data_set_default_bool(s,name,value) end
-    obs.obs_data_set_default_string(s,'rr_section','clips')
-    obs.obs_data_set_default_string(s,'rr_filter','all')
-    obs.obs_data_set_default_string(s,'destination_base_dir','')
-    obs.obs_data_set_default_string(s,'rr_language','auto')
-    obs.obs_data_set_default_string(s,'rr_template','')
-    obs.obs_data_set_default_bool(s,'rr_display',false)
-    obs.obs_data_set_default_string(s,'default_folder','Unclassified')
-    obs.obs_data_set_default_bool(s,'subfolder_by_date',false)
-    obs.obs_data_set_default_bool(s,'auto_start_replay_buffer',true)
-    obs.obs_data_set_default_bool(s,'auto_create_game_folders',true)
-    obs.obs_data_set_default_string(s,'game_rules_v2',default_rules)
+    for name,value in pairs({rr_section='home',rr_layout='',rr_exclusions='',rr_language='auto',
+        destination_base_dir='',rr_template='',default_folder='Unclassified',game_rules_v2=default_rules}) do
+        obs.obs_data_set_default_string(s,name,value)
+    end
+    for name,value in pairs({rr_display=false,subfolder_by_date=false,rr_manifests=true,rr_rename=true,
+        auto_start_replay_buffer=true,auto_create_game_folders=true}) do
+        obs.obs_data_set_default_bool(s,name,value)
+    end
 end
+
+-- Only invalidate a test result when its inputs change. OBS also calls
+-- script_update when a user switches sections or selects a clip.
+local probe_inputs={}
+local function changed_inputs(s)
+    local changed=false
+    for _,name in ipairs({'rr_language','rr_exclusions','rr_layout','rr_template','game_rules_v2',
+                          'default_folder','destination_base_dir'}) do
+        local value=obs.obs_data_get_string(s,name)
+        if probe_inputs[name]~=value then changed=true;probe_inputs[name]=value end
+    end
+    return changed
+end
+local has_rules=false
 function script_update(s)
     local lang=obs.obs_data_get_string(s,'rr_language')
     rr.es=lang=='es' or (lang=='auto' and obs.obs_get_locale and (obs.obs_get_locale() or ''):sub(1,2)=='es')
-    rr.display=obs.obs_data_get_bool(s,'rr_display')
-    rr.template=obs.obs_data_get_string(s,'rr_template')
-    local extra={}
-    for k in pairs(rr.new_strings) do extra[k]=obs.obs_data_get_string(s,k) end
-    local previous=rr.manifests
-    rr.manifests=obs.obs_data_get_bool(s,'rr_manifests')
-    rr.rename_on_change=obs.obs_data_get_bool(s,'rr_rename')
-    rr.notification=extra.rr_notification
-    rr.idle_minutes=tonumber(extra.rr_idle) or 30
-    rr.exclusions=read_exclusions(extra.rr_exclusions) or {}
-    rr.layout=extra.rr_layout
-    for i=1,3 do rr.categories[i]=extra['rr_category_'..i] end
-    if previous~=rr.manifests and loaded and rr.refresh_libraries then rr.refresh_libraries() end
-    rr.serial=math.max(rr.serial,obs.obs_data_get_int(s,'rr_serial'))
-    destination_base_dir=norm(obs.obs_data_get_string(s,'destination_base_dir'))
-    rr.auto=destination_base_dir==''
-    rr.update_base()
-    default_folder=obs.obs_data_get_string(s,'default_folder')
-    subfolder_by_date=obs.obs_data_get_bool(s,'subfolder_by_date')
+    local display=obs.obs_data_get_bool(s,'rr_display')
+    local automatic=obs.obs_data_get_bool(s,'auto_create_game_folders')
+    local monthly=obs.obs_data_get_bool(s,'subfolder_by_date')
+    local manifests=obs.obs_data_get_bool(s,'rr_manifests')
+    if changed_inputs(s) or display~=rr.display or monthly~=subfolder_by_date
+        or automatic~=auto_create_game_folders or manifests~=rr.manifests then rr.clear_probe() end
+    rr.display=display
+    auto_create_game_folders=automatic
     auto_start_replay_buffer=obs.obs_data_get_bool(s,'auto_start_replay_buffer')
-    auto_create_game_folders=obs.obs_data_get_bool(s,'auto_create_game_folders')
+    if manifests~=rr.manifests then
+        rr.manifests=manifests
+        if loaded then rr.refresh_libraries() end
+    end
+    rr.rename_on_change=obs.obs_data_get_bool(s,'rr_rename')
+    rr.serial=math.max(rr.serial,obs.obs_data_get_int(s,'rr_serial'))
+    -- Keep the last valid value of each field while the user is typing.
+    -- The old category, profile and alert settings cannot block a save.
+    local idle=tonumber(obs.obs_data_get_string(s,'rr_idle'))
+    rr.idle_minutes=idle and idle>=1 and idle<=1440 and idle or 30
+    local exclusions,partial=read_exclusions(obs.obs_data_get_string(s,'rr_exclusions'))
+    -- A restart can reload a partially typed list. Keep its complete names.
+    rr.exclusions=exclusions or (not settings_ref and partial) or rr.exclusions
+    local layout=obs.obs_data_get_string(s,'rr_layout')
+    local template=obs.obs_data_get_string(s,'rr_template')
+    if rr.valid_template(template) then rr.template=template end
+    if rr.valid_layout(layout) then rr.layout=layout;subfolder_by_date=monthly end
+    local folder=obs.obs_data_get_string(s,'default_folder')
+    if safe_folder(folder) then default_folder=folder end
+    local base=norm(obs.obs_data_get_string(s,'destination_base_dir'))
+    if base=='' or valid_base(base) then
+        rr.has_base=true
+        rr.auto=base==''
+        destination_base_dir=base
+        rr.update_base()
+    end
     local parsed,err=parse_rules(obs.obs_data_get_string(s,'game_rules_v2'))
-    config_error=err or validate_options(extra) or ''
     if parsed then
+        has_rules=true
         game_rules=parsed
         learned=parse_rules(obs.obs_data_get_string(s,'learned_games')) or {}
-        for exe,folder in pairs(learned) do
-            if game_rules[exe]~=folder then learned[exe]=nil end
+        for exe,name in pairs(learned) do
+            if game_rules[exe]~=name then learned[exe]=nil end
         end
-        obs.obs_data_set_string(s,'learned_games',rules_text(learned))
+        local normalized=rules_text(learned)
+        if normalized~=obs.obs_data_get_string(s,'learned_games') then obs.obs_data_set_string(s,'learned_games',normalized) end
     end
-    if (not rr.auto and not valid_base(destination_base_dir)) or not safe_folder(default_folder) then
-        config_error=tr('Invalid folder: use a local path and a single subfolder name','Carpeta no válida: usa una ruta local y un nombre de subcarpeta')
-    elseif not rr.valid_template(rr.template) then
-        config_error=tr('Invalid filename template. Clear it to keep original names.','Plantilla no válida. Bórrala para mantener los nombres originales.')
-    end
+    config_error=(not rr.has_base and rr.preference_error(s)) or (not has_rules and err) or ''
     if settings_ref~=s then
         if settings_ref then obs.obs_data_release(settings_ref) end
-        settings_ref=s; obs.obs_data_addref(s)
+        settings_ref=s;obs.obs_data_addref(s)
     end
-    if loaded and config_error=='' then schedule() end
+    if loaded then schedule() end
 end
 local function extract_folder_name(raw)
     local s=(raw or ''):match('^%s*(.-)%s*$')
@@ -2354,71 +2420,6 @@ end
 local function set_tip(prop,text)
     if prop and obs.obs_property_set_long_description then obs.obs_property_set_long_description(prop,text) end
 end
--- Settings use an explicit allowlist. Neither file operations nor queue data
--- are accepted from a preferences file.
-rr.strings={'game_rules_v2','learned_games','default_folder','destination_base_dir','rr_language','rr_template'}
-rr.flags={'subfolder_by_date','auto_start_replay_buffer','auto_create_game_folders','rr_display'}
-for k in pairs(rr.new_strings) do table.insert(rr.strings,k) end
-for k in pairs(rr.new_flags) do table.insert(rr.flags,k) end
-function rr.transfer(importing,profile)
-    if not settings_ref or not loaded then return false end
-    local dir=norm(obs.obs_data_get_string(settings_ref,'rr_transfer'))
-    if dir=='' then dir=norm(script_path()) end
-    if not rr.local_path(dir) or not directory(dir) then
-        note(tr('Select a local folder','Selecciona una carpeta local'));return false
-    end
-    local filename='ReplayRoute-settings.json'
-    if profile then
-        if not safe_folder(profile) or #profile>60 then
-            note(tr('Enter a profile name','Escribe un nombre de perfil'));return false
-        end
-        filename='ReplayRoute-profile-'..profile..'.json'
-    end
-    local path=join(dir,filename)
-    if not importing then
-        if config_error~='' then note(config_error);return false end
-        local d=obs.obs_data_create()
-        obs.obs_data_set_string(d,'format','ReplayRoute-settings-1')
-        for _,k in ipairs(rr.strings) do obs.obs_data_set_string(d,k,obs.obs_data_get_string(settings_ref,k)) end
-        for _,k in ipairs(rr.flags) do obs.obs_data_set_string(d,k,obs.obs_data_get_bool(settings_ref,k) and 'yes' or 'no') end
-        local ok=obs.obs_data_save_json_safe(d,path,'tmp','bak')
-        obs.obs_data_release(d)
-        note((ok and tr('Exported: ','Exportado: ') or tr('Export failed: ','Error al exportar: '))..path)
-        return ok
-    end
-    local d=obs.obs_data_create_from_json_file(path)
-    local v,ok={},d and obs.obs_data_get_string(d,'format')=='ReplayRoute-settings-1'
-    if d then
-        for _,k in ipairs(rr.strings) do
-            v[k]=obs.obs_data_get_string(d,k)
-            if not obs.obs_data_has_user_value(d,k) then
-                if rr.new_strings[k]~=nil then v[k]=rr.new_strings[k] else ok=false end
-            end
-        end
-        for _,k in ipairs(rr.flags) do
-            local raw=obs.obs_data_get_string(d,k)
-            if rr.new_flags[k]~=nil and not obs.obs_data_has_user_value(d,k) then
-                v[k]=rr.new_flags[k]
-            else
-                ok=ok and (raw=='yes' or raw=='no')
-                v[k]=raw=='yes'
-            end
-        end
-        obs.obs_data_release(d)
-    end
-    if not ok or validate_options(v) or not parse_rules(v.game_rules_v2) or not parse_rules(v.learned_games)
-        or not safe_folder(v.default_folder) or not rr.valid_template(v.rr_template)
-        or (v.destination_base_dir~='' and not valid_base(norm(v.destination_base_dir)))
-        or not ({auto=true,en=true,es=true})[v.rr_language] then
-        note(tr('Missing or invalid settings: ','Configuración ausente o no válida: ')..path);return false
-    end
-    for _,k in ipairs(rr.strings) do obs.obs_data_set_string(settings_ref,k,v[k]) end
-    for _,k in ipairs(rr.flags) do obs.obs_data_set_bool(settings_ref,k,v[k]) end
-    sync_editor(settings_ref,true);script_update(settings_ref)
-    rr.probe=''
-    note(tr('Settings imported. Reopen Scripts to refresh labels.','Ajustes importados. Reabre Scripts para actualizar las etiquetas.'))
-    return true
-end
 
 -- src/controls.lua
 local function control(p,name) return obs.obs_properties_get(p,name) end
@@ -2433,343 +2434,386 @@ local function text_field(p,name,en,es)
     return obs.obs_properties_add_text(p,name,tr(en,es),obs.OBS_TEXT_DEFAULT)
 end
 local function button(p,name,en,es,action)
-    obs.obs_properties_add_button(p,name,tr(en,es),function(props)
+    return obs.obs_properties_add_button(p,name,tr(en,es),function(props)
+        rr.feedback=nil
         if settings_ref then action(settings_ref,props) end
         return refresh_ui(props)
     end)
 end
 local function value(s,name) return s and obs.obs_data_get_string(s,name) or '' end
-local function read_filters(s)
-    rr.filter=value(s,'rr_filter')
-    if rr.filter=='' then rr.filter='all' end
-    rr.search=value(s,'rr_search'):lower()
-    rr.date_filter=value(s,'rr_date')
-end
-function rr.clear_filters(s)
-    for _,name in ipairs({'rr_search','rr_date','rr_filter'}) do obs.obs_data_set_string(s,name,name=='rr_filter' and 'all' or '') end
-    read_filters(s)
-end
-function rr.clip_info(p,s)
-    local path=value(s,'selected_clip')
-    local info=''
-    for _,item in ipairs(queue) do
-        if item.src==path and selectable(item) then
-            info=path..'\n'..rr.translate(item.reason or '')
-            if (item.origin_source or '')~='' then info=info..' · '..item.origin_source end
-            break
-        end
-    end
-    label(p,'rr_clip_info',info)
-    show(p,'rr_clip_info',info~='' and value(s,'rr_section')=='clips' and obs.obs_data_get_bool(s,'show_options'))
-end
-local function name_preview(p,_,s)
-    local layout,template=value(s,'rr_layout'),value(s,'rr_template')
-    local valid=rr.valid_layout(layout) and rr.valid_template(template)
-    local game=value(s,'manual_folder')
-    if not safe_folder(game) then game='Rocket League' end
-    label(p,'rr_sample',valid and rr.sample_path(game,layout,template) or tr('Invalid template','Plantilla no válida'))
-    show(p,'subfolder_by_date',layout=='' and value(s,'rr_section')=='paths' and obs.obs_data_get_bool(s,'show_options'))
-    return true
-end
+
 local sections={
-    games={'rr_find_game','rr_matches','game_rules_editor','retry','manual_exe','manual_folder','apply_rule',
-        'auto_create_game_folders','rr_manifests','rr_refresh_library','rr_exclusions','rr_display'},
-    clips={'rr_search','rr_filter','rr_date','rr_reset_filters','selected_clip','manual_exe','manual_folder',
-        'classify_clip','apply_rule','rr_undo_group','rr_revert_group'},
-    paths={'default_folder','subfolder_by_date','rr_layout','rr_template','rr_rename','rr_sample','rr_idle','rr_hint'},
-    shortcuts={'rr_shortcuts','rr_category_1','rr_category_2','rr_category_3','rr_notification','auto_start_replay_buffer'},
-    profiles={'rr_language','rr_transfer','rr_profile','rr_profile_save','rr_profile_load','rr_export','rr_import'},
-    diagnostics={'rr_recent'}
+    home={'test_detection','refresh'},
+    settings={'destination_base_dir','rr_folder_style','rr_name_style','rr_sample','auto_start_replay_buffer',
+        'auto_create_game_folders','rr_exclusions','rr_display','rr_language'},
+    clips={'selected_clip','refresh'}
 }
-local function refresh_games(p,_,s)
-    local search=value(s,'rr_find_game'):lower()
-    local list=control(p,'rr_matches')
-    obs.obs_property_list_clear(list)
-    obs.obs_property_list_add_string(list,tr('Choose a rule','Elige una regla'),'')
-    for line in rules_text():gmatch('[^\n]+') do
-        if line:lower():find(search,1,true) then
-            local exe=line:match('^(.-) = ')
-            obs.obs_property_list_add_string(list,line,exe)
-        end
-    end
-    return true
+local function section(s)
+    local name=value(s,'rr_section')
+    if sections[name] then return name end
+    if name=='games' then name=value(s,'rr_game_view') end
+    if name=='rule' or name=='list' then return 'clips' end
+    if name=='paths' or name=='detection' or name=='profiles' or name=='shortcuts' then return 'settings' end
+    return 'home'
 end
-function rr.show_section(p,s)
-    local visible=s and obs.obs_data_get_bool(s,'show_options')
-    local section=value(s,'rr_section')
-    if not sections[section] then section='clips' end
-    show(p,'rr_section',visible)
-    for _,names in pairs(sections) do for _,name in ipairs(names) do show(p,name,false) end end
-    if visible then for _,name in ipairs(sections[section]) do show(p,name,true) end end
-    local clips=visible and section=='clips'
-    read_filters(s)
-    fill_selector(p,clips)
-    rr.actions(p,clips)
-    rr.clip_info(p,s)
-    if visible and section=='paths' then name_preview(p,nil,s) end
-    if visible and section=='games' then refresh_games(p,nil,s) end
-    if clips then
-        local list=control(p,'rr_undo_group')
-        obs.obs_property_list_clear(list)
-        obs.obs_property_list_add_string(list,tr('Select an operation','Elige una operación'),'')
-        local groups=rr.undo_groups()
-        for _,g in ipairs(groups) do obs.obs_property_list_add_string(list,g.label,g.id) end
-        show(p,'rr_undo_group',#groups>0)
-        show(p,'rr_revert_group',#groups>0)
+
+-- OBS can call a modified handler before script_update. Validate the
+-- edited object, rather than a message left over from a previous keystroke.
+local function show_status(p,s,summary)
+    local view=section(s)
+    local validation
+    if view=='settings' then
+        local _,rule_error=parse_rules(value(s,'game_rules_v2'))
+        validation=rule_error or rr.preference_error(s) or ''
     end
-    local preview=visible and rr.preview and (section=='games' or section=='clips')
-    for _,name in ipairs({'rr_plan','rr_apply_all','rr_apply_new','rr_cancel_plan'}) do show(p,name,preview) end
-    if preview then label(p,'rr_plan',rr.preview.text) end
+    local message=report(view,validation,summary)
+    label(p,'status_info',message)
+    show(p,'status_info',message~='')
 end
-local function confirm_plan(action)
-    return function(s)
-        if not rr.preview then return end
-        local exe,folder
-        if rr.preview.manual then
-            exe=value(s,'manual_exe'):lower():match('^%s*(.-)%s*$')
-            folder=extract_folder_name(value(s,'manual_folder'))
-            if not executable(exe) or exe:find('=') or not folder then
-                rr.preview=nil;note(tr('Review the rule','Revisa la regla'));return
+
+local function selected_item(s)
+    local path=value(s,'selected_clip')
+    if path=='' then return end
+    for _,item in ipairs(queue) do
+        if item.src==path and selectable(item) then return item end
+    end
+end
+local function rule_exe(item)
+    local exe=item and executable(item.exe)
+    if exe and not exe:find('=') and not rr.exclusions[exe] then return exe end
+end
+local displayed_item
+local function correction(s,remember)
+    local item=selected_item(s)
+    if not item or (displayed_item and displayed_item~=item) then
+        reset_selection(s)
+        note(tr('Select the clip again.','Vuelve a elegir el clip.'))
+        return
+    end
+    local folder=extract_folder_name(value(s,'rr_clip_folder'))
+    if not folder then
+        note(tr('Enter a single folder name, e.g. Rocket League.','Escribe el nombre de una carpeta, por ejemplo Rocket League.'))
+        return
+    end
+    if not loaded or not storage_ok or config_error~='' or present(item.dst) or item.file_id=='?' then return end
+    if remember then
+        local exe=rule_exe(item)
+        if not exe then return end
+        local rules,err=parse_rules(value(s,'game_rules_v2'))
+        if not rules then note(err);return end
+        rules[exe]=folder
+        learned[exe]=nil
+        obs.obs_data_set_string(s,'learned_games',rules_text(learned))
+        obs.obs_data_set_string(s,'game_rules_v2',rules_text(rules))
+        script_update(s)
+        rr.clear_probe()
+        note(tr('Future clips only · ','Solo clips nuevos · ')..exe..' → '..folder)
+    elseif rr.assign(item,folder) then
+        reset_selection(s)
+        if persist() then flush_ready() end
+    end
+end
+
+-- Capture the exact targets displayed to the user. A new replay, hotkey
+-- or profile change can arrive before the next button press.
+local probe_exe,undo_seq,undo_path,blocked_item,blocked_id,redirect_base
+local function clip_info(p,s)
+    local item=section(s)=='clips' and selected_item(s)
+    displayed_item=item
+    local ready=item and loaded and storage_ok and config_error=='' and not present(item.dst)
+    local fix=ready and item.file_id~='?'
+    show(p,'rr_clip_info',item)
+    show(p,'rr_clip_folder',fix)
+    show(p,'classify_clip',fix)
+    show(p,'rr_rule_from_clip',fix and rule_exe(item))
+    blocked_item=ready and item.phase=='blocked' and item or nil
+    blocked_id,redirect_base=nil,nil
+    if item then
+        local info=item.src
+        if present(item.reason) then info=info..'\n'..rr.translate(item.reason) end
+        if present(item.origin_source) then info=info..' · '..item.origin_source end
+        if present(item.error) then info=info..'\n'..item.error end
+        if blocked_item then
+            if item.file_id=='?' then
+                blocked_id=rr.local_path(item.src) and rr.identity(item.src)
+                info=info..'\n'..tr('Check the file at this path before confirming.','Comprueba el archivo de esta ruta antes de confirmar.')
+            else
+                local base=rr.current_base(item)
+                if present(base) and key(base)~=key(rr.base(item)) then
+                    redirect_base=base
+                    info=info..'\n'..tr('Current destination · ','Destino actual · ')..base
+                end
             end
         end
-        apply_editor(s,exe,folder,action)
+        label(p,'rr_clip_info',info)
     end
+    show(p,'rr_confirm_file',blocked_id)
+    show(p,'rr_redirect',redirect_base)
+end
+local function actions(p,view,summary)
+    local clips=view=='clips'
+    local last=summary and summary.last
+    show(p,'rr_open',view=='home' and last)
+    local exe=view=='home' and rr.probe~='' and executable(rr.probe_exe)
+    probe_exe=exe and not exe:find('[,;]') and not rr.exclusions[exe] and exe or nil
+    show(p,'rr_ignore',probe_exe)
+    local counts=summary and summary.counts or {}
+    local blocked=(counts.blocked or 0)>(counts.unverified or 0) or counts.undoing
+    show(p,'retry_blocked',loaded and summary and (not storage_ok or blocked))
+    label(p,'retry_blocked',storage_ok and tr('Retry blocked clips','Reintentar clips bloqueados')
+        or tr('Retry saving queue','Reintentar guardar la cola'))
+    undo_seq,undo_path=nil,nil
+    if clips and last and storage_ok and rr.local_path(last.undo_from) and not exists(last.undo_from) then
+        undo_seq,undo_path=last.seq or '0',last.src
+        label(p,'undo',tr('Undo last move · ','Deshacer último movimiento · ')..get_filename_from_path(last.src))
+    end
+    show(p,'undo',undo_path)
+end
+
+local drawn_view
+function rr.show_section(p,s,reconcile)
+    local view=section(s)
+    drawn_view=view
+    local clips=view=='clips'
+    if reconcile and clips then prune_missing_clips() end
+    local summary=rr.panel_summary(view)
+    for _,names in pairs(sections) do for _,name in ipairs(names) do show(p,name,false) end end
+    for _,name in ipairs(sections[view]) do show(p,name,true) end
+    local guide=view=='home' and tr('Test detection to preview the next destination without saving.',
+        'Prueba la detección para ver el próximo destino sin guardar.')
+        or clips and tr('Choose a clip and enter a game folder. Remember affects future clips only.',
+            'Elige un clip y escribe la carpeta del juego. Recordar solo afecta a los clips nuevos.')
+        or tr('Leave the destination empty to follow OBS. To ignore an app, enter its name, e.g. fpsaimtrainer.exe.',
+            'Deja el destino vacío para seguir a OBS. Para ignorar una aplicación, escribe su nombre, por ejemplo fpsaimtrainer.exe.')
+    label(p,'rr_guide',guide)
+    if control(p,'game_rules_v2') then show(p,'game_rules_v2',view=='settings') end
+    fill_selector(p,clips,summary)
+    clip_info(p,s)
+    actions(p,view,summary)
+    rr.show_paths(p,nil,s)
+    show_status(p,s,summary)
 end
 function rr.add_controls(p)
-    button(p,'rr_open','Open last clip folder','Abrir carpeta del último clip',rr.open_last_folder)
-    choices(p,'rr_section',tr('Section','Sección'),{
-        {'clips','Clips and undo','Clips y deshacer'},{'games','Games and detection','Juegos y detección'},
-        {'paths','Filenames and folders','Nombres y carpetas'},{'shortcuts','Shortcuts and alerts','Atajos y avisos'},
-        {'profiles','Profiles and language','Perfiles e idioma'},{'diagnostics','Diagnostics','Diagnóstico'}})
-    obs.obs_properties_add_text(p,'rr_plan','',obs.OBS_TEXT_INFO)
-    button(p,'rr_apply_all','Apply to tracked clips','Aplicar a clips en seguimiento',confirm_plan('all'))
-    button(p,'rr_apply_new','Future clips only','Solo clips nuevos',confirm_plan('future'))
-    button(p,'rr_cancel_plan','Cancel preview','Cancelar vista previa',function() rr.preview=nil end)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_find_game','Search rules','Buscar reglas'),refresh_games)
-    local rules=choices(p,'rr_matches',tr('Saved rules','Reglas guardadas'),{})
-    obs.obs_property_set_modified_callback(rules,function(_,_,s)
-        local exe=value(s,'rr_matches')
-        if not game_rules[exe] then return false end
-        obs.obs_data_set_string(s,'manual_exe',exe)
-        obs.obs_data_set_string(s,'manual_folder',game_rules[exe])
+    local menu=choices(p,'rr_section',tr('Section','Sección'),{
+        {'home','Home','Inicio'},{'settings','Settings','Configuración'},{'clips','Fix and undo','Corregir y deshacer'}})
+    obs.obs_property_set_modified_callback(menu,function(props,_,s)
+        if section(s)==drawn_view then return false end
+        rr.feedback=nil
+        rr.clear_probe()
+        rr.show_section(props,s,true)
         return true
     end)
+    obs.obs_properties_add_text(p,'status_info','',obs.OBS_TEXT_INFO)
+    obs.obs_properties_add_text(p,'rr_guide','',obs.OBS_TEXT_INFO)
+    button(p,'rr_open','Open last clip folder','Abrir carpeta del último clip',rr.open_last_folder)
+    button(p,'test_detection','Test detection','Probar detección',rr.test_detection)
+    button(p,'rr_ignore','Ignore this program','Ignorar este programa',function(s)
+        if not probe_exe or rr.probe=='' or probe_exe~=rr.probe_exe then return end
+        local raw=value(s,'rr_exclusions')
+        local list=read_exclusions(raw)
+        if not list then note(rr.preference_error(s));return end
+        if not list[probe_exe] then
+            obs.obs_data_set_string(s,'rr_exclusions',(raw~='' and raw..', ' or '')..probe_exe)
+            script_update(s)
+        end
+        note(tr('Ignored · ','Se ignorará · ')..probe_exe)
+        rr.clear_probe()
+    end)
+    obs.obs_properties_add_button(p,'refresh',tr('Refresh status','Actualizar estado'),function(props)
+        rr.feedback=nil
+        rr.clear_probe()
+        return refresh_ui(props,true)
+    end)
+    button(p,'retry_blocked','Retry blocked clips','Reintentar clips bloqueados',function()
+        if storage_ok then retry(true) else resume_storage() end
+    end)
 end
-function rr.add_filters(p)
-    local function filter_changed(props,_,s)
-        clip_page=1
-        local visible=obs.obs_data_get_bool(s,'show_options') and value(s,'rr_section')=='clips'
-        read_filters(s);fill_selector(props,visible);rr.clip_info(props,s)
+function rr.add_clips(p)
+    local selection=choices(p,'selected_clip',tr('Clip to correct','Clip para corregir'),{})
+    previous_selection=value(settings_ref,'selected_clip')
+    obs.obs_property_set_modified_callback(selection,function(props,_,s)
+        local selected=value(s,'selected_clip')
+        if selected==previous_selection then return false end
+        previous_selection=selected
+        obs.obs_data_set_string(s,'rr_clip_folder','')
+        rr.feedback=nil
+        clip_info(props,s)
+        return true
+    end)
+    button(p,'clip_page','Show older clips','Ver anteriores',function(s)
+        clip_page=clip_page%clip_pages+1
+        reset_selection(s)
+    end)
+    obs.obs_properties_add_text(p,'rr_clip_info','',obs.OBS_TEXT_INFO)
+    button(p,'rr_confirm_file','Confirm file and retry','Confirmar archivo y reintentar',function(s)
+        if blocked_id and selected_item(s)==blocked_item then rr.confirm_file(blocked_item,blocked_id) end
+    end)
+    button(p,'rr_redirect','Retry with current destination','Reintentar con destino actual',function(s)
+        if redirect_base and selected_item(s)==blocked_item and rr.current_base(blocked_item)==redirect_base then
+            rr.redirect(blocked_item)
+        end
+    end)
+    set_tip(text_field(p,'rr_clip_folder','Game folder','Carpeta del juego'),'Rocket League')
+    button(p,'classify_clip','Move only this clip','Mover solo este clip',function(s) correction(s,false) end)
+    button(p,'rr_rule_from_clip','Remember for future clips','Recordar para próximos clips',function(s) correction(s,true) end)
+    button(p,'undo','Undo last move','Deshacer último movimiento',function()
+        if undo_path then rr.undo(undo_seq,undo_path) end
+    end)
+end
+
+-- src/paths.lua
+-- The selectors mirror existing OBS settings. Legacy patterns are read-only
+-- and stay in effect until the user explicitly picks a preset.
+do
+    local folders={field='rr_layout',key='rr_folder_style',options={
+        {'{game}','Game','Juego'},
+        {'{game}/{year}-{month}','Game and month','Juego y mes'}}}
+    local names={field='rr_template',key='rr_name_style',options={
+        {'','Keep OBS name','Conservar nombre de OBS'},
+        {'{game} - {date} {time}','Game, date and time','Juego, fecha y hora'},
+        {'{game} - {number}','Game and number','Juego y número'}}}
+    local function layout(s)
+        local pattern=value(s,'rr_layout')
+        if pattern~='' then return pattern end
+        return s and obs.obs_data_get_bool(s,'subfolder_by_date') and '{game}/{year}-{month}' or '{game}'
+    end
+    function rr.sync_styles(s)
+        for _,spec in ipairs({folders,names}) do
+            local pattern=spec==folders and layout(s) or value(s,spec.field)
+            spec.active='legacy'
+            for _,option in ipairs(spec.options) do
+                if option[1]==pattern then spec.active=pattern;break end
+            end
+            if value(s,spec.key)~=spec.active then obs.obs_data_set_string(s,spec.key,spec.active) end
+        end
+    end
+    function rr.show_paths(p,field,s)
+        local base=norm(value(s,'destination_base_dir'))
+        local settings=section(s)=='settings'
+        show(p,'use_obs',settings and base~='')
+        if not settings then return false end
+        if field then show_status(p,s) end
+        local pattern,template=layout(s),value(s,'rr_template')
+        local valid=(base=='' or valid_base(base)) and rr.valid_layout(pattern) and rr.valid_template(template)
+        show(p,'rr_sample',valid)
+        if valid then
+            if base=='' then base=rr.output() end
+            local health,healthy=rr.health(base)
+            if base=='' then base=tr('OBS folder','Carpeta de OBS') end
+            local sample=tr('Example · ','Ejemplo · ')..rr.sample_path('Rocket League',pattern,template,base)
+            if not healthy then sample=health..'\n'..sample end
+            label(p,'rr_sample',sample)
+        end
         return true
     end
-    obs.obs_property_set_modified_callback(text_field(p,'rr_search','Search clips or games','Buscar clips o juegos'),filter_changed)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_date','Date (YYYY-MM-DD)','Fecha (AAAA-MM-DD)'),filter_changed)
-    local filter=choices(p,'rr_filter',tr('Status','Estado'),{
-        {'all','All tracked','En seguimiento'},{'unclassified','Unclassified','Sin clasificar'},
-        {'auto_routed','Automatic','Automáticos'},{'blocked','Blocked','Bloqueados'},
-        {'pending','Pending','Pendientes'},{'undone','Restored','Restaurados'},{'review','Review','En revisión'}})
-    obs.obs_property_set_modified_callback(filter,filter_changed)
-    button(p,'rr_reset_filters','Clear filters','Limpiar filtros',function(s) clip_page=1;rr.clear_filters(s) end)
-    obs.obs_properties_add_text(p,'rr_clip_info','',obs.OBS_TEXT_INFO)
-    choices(p,'rr_undo_group',tr('Recent operations','Operaciones recientes'),{})
-    button(p,'rr_revert_group','Undo selected operation','Deshacer operación seleccionada',function(s)
-        if rr.undo_batch(value(s,'rr_undo_group')) then obs.obs_data_set_string(s,'rr_undo_group','') end
-    end)
-end
-function rr.add_preferences(p)
-    obs.obs_properties_add_bool(p,'rr_manifests',tr('Use local Steam and Epic titles','Usar títulos locales de Steam y Epic'))
-    button(p,'rr_refresh_library','Refresh local libraries','Actualizar bibliotecas locales',function() rr.refresh_libraries() end)
-    text_field(p,'rr_exclusions','Ignore apps (.exe, comma-separated)','Ignorar aplicaciones (.exe, separadas por comas)')
-    obs.obs_properties_add_text(p,'rr_hint',tr('Use / between folders. Example','Separa las carpetas con /. Ejemplo')..
-        '  {game}/{category}/{date}\n{year} · {month} · {session}',obs.OBS_TEXT_INFO)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_layout','Folder template','Plantilla de carpetas'),name_preview)
-    obs.obs_property_set_modified_callback(control(p,'rr_template'),name_preview)
-    obs.obs_properties_add_text(p,'rr_sample','',obs.OBS_TEXT_INFO)
-    obs.obs_properties_add_bool(p,'rr_rename',tr('Update game in filename when reclassifying','Actualizar el juego en el nombre al reclasificar'))
-    text_field(p,'rr_idle','Session break (minutes)','Pausa de sesión (minutos)')
-    obs.obs_properties_add_text(p,'rr_shortcuts',tr('Bind ReplayRoute actions in OBS Settings → Hotkeys. Reload to refresh the names.',
-        'Asigna las acciones de ReplayRoute en Ajustes → Atajos de OBS. Recarga para actualizar los nombres.'),obs.OBS_TEXT_INFO)
-    for i=1,3 do text_field(p,'rr_category_'..i,'Category '..i,'Categoría '..i) end
-    choices(p,'rr_notification',tr('Notifications','Avisos'),{{'off','Silent','Silencio'},
-        {'sound','Sound','Sonido'},{'visual','Windows notification','Aviso de Windows'},{'errors','Errors only','Solo errores'}})
-    text_field(p,'rr_profile','Profile name','Nombre de perfil')
-    button(p,'rr_profile_save','Save or replace profile','Guardar o reemplazar perfil',function(s) rr.transfer(false,value(s,'rr_profile')) end)
-    button(p,'rr_profile_load','Load profile','Cargar perfil',function(s) rr.transfer(true,value(s,'rr_profile')) end)
-    obs.obs_properties_add_text(p,'rr_recent',tr('Refresh to check status. Full details in Script Log.',
-        'Actualiza para ver el estado. Consulta el registro del script para ver los detalles.'),obs.OBS_TEXT_INFO)
+    local function add_style(p,spec,title)
+        local selector=choices(p,spec.key,title,spec.options)
+        if spec.active=='legacy' then
+            obs.obs_property_list_add_string(selector,tr('Previous format (kept)','Formato anterior (conservado)'),'legacy')
+        end
+        obs.obs_property_set_modified_callback(selector,function(props,field,s)
+            local selected=value(s,spec.key)
+            -- OBS invokes modified callbacks when it first builds the panel.
+            if selected==spec.active then return false end
+            local valid=false
+            for _,v in ipairs(spec.options) do if v[1]==selected then valid=true;break end end
+            if not valid then return false end
+            if spec.active=='legacy' then
+                obs.obs_property_list_clear(field)
+                for _,v in ipairs(spec.options) do obs.obs_property_list_add_string(field,tr(v[2],v[3]),v[1]) end
+            end
+            spec.active=selected
+            if spec==folders then obs.obs_data_set_bool(s,'subfolder_by_date',false) end
+            obs.obs_data_set_string(s,spec.field,selected=='{game}' and '' or selected)
+            rr.clear_probe()
+            return rr.show_paths(props,field,s)
+        end)
+    end
+    function rr.add_paths(p)
+        local base=obs.obs_properties_add_path(p,'destination_base_dir',tr('Destination','Destino'),obs.OBS_PATH_DIRECTORY,nil,nil)
+        set_tip(base,tr('Leave empty to follow OBS. Use the same local volume as the replay.',
+            'Déjalo vacío para seguir a OBS. Elige el mismo volumen local que la repetición.'))
+        obs.obs_property_set_modified_callback(base,rr.show_paths)
+        button(p,'use_obs','Use OBS recording folder','Usar carpeta de grabación de OBS',function(s)
+            obs.obs_data_set_string(s,'destination_base_dir','')
+            script_update(s)
+        end)
+        add_style(p,folders,tr('Organize by','Organizar por'))
+        add_style(p,names,tr('Clip name','Nombre del clip'))
+        obs.obs_properties_add_text(p,'rr_sample','',obs.OBS_TEXT_INFO)
+    end
 end
 
 -- src/interface.lua
 function script_properties()
-    rr.confirm=nil;rr.preview=nil
+    rr.confirm=nil;rr.feedback=nil
     local p=obs.obs_properties_create()
-    if settings_ref then sync_editor(settings_ref,false) end
-    prune_missing_clips()
-    set_tip(obs.obs_properties_add_path(p,'destination_base_dir',tr('Base folder','Carpeta base'),obs.OBS_PATH_DIRECTORY,nil,nil),
-        tr('Leave empty for automatic. Custom folders must be on the same volume.','Carpeta local en el mismo volumen. Déjala vacía para usar la ruta de OBS.'))
-    obs.obs_properties_add_button(p,'refresh',tr('Refresh status','Actualizar estado'),function(props)
-        rr.probe='';return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'test_detection',tr('Test detection','Probar detección'),function(props)
-        rr.test_detection()
-        obs.obs_property_set_description(obs.obs_properties_get(props,'status_info'),report())
-        return true
-    end)
-    obs.obs_properties_add_button(p,'use_obs',tr('Use OBS recording folder','Usar carpeta de grabación de OBS'),function(props)
-        obs.obs_data_set_string(settings_ref,'destination_base_dir','')
-        rr.probe='';script_update(settings_ref)
-        return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'retry_blocked',tr('Retry blocked clips','Reintentar clips bloqueados'),function(props)
-        retry(true);return refresh_ui(props)
-    end)
-    obs.obs_properties_add_text(p,'status_info',report(),obs.OBS_TEXT_INFO)
-    local toggle=obs.obs_properties_add_bool(p,'show_options',tr('Manage games and settings','Administrar juegos y ajustes'))
-    set_tip(toggle,tr('Show game rules, clip reclassification, and advanced options.','Ver reglas, reclasificación y opciones avanzadas.'))
-    rr.add_controls(p)
-    set_tip(obs.obs_properties_add_text(p,'game_rules_editor',tr('Game list','Lista de juegos'),obs.OBS_TEXT_MULTILINE),
-        tr('One rule per line: executable.exe = Folder. Click Apply game list and retry to save changes.','Una regla por línea: ejecutable.exe = Carpeta. Aplica la lista para guardar.'))
-    obs.obs_properties_add_button(p,'retry',tr('Apply game list and retry','Aplicar lista y reintentar'),function(props)
-        if settings_ref then apply_editor(settings_ref) end
-        return refresh_ui(props)
-    end)
-    rr.add_filters(p)
-    local selection=obs.obs_properties_add_list(p,'selected_clip',tr('Clip to reclassify','Clip para reclasificar'),obs.OBS_COMBO_TYPE_LIST,obs.OBS_COMBO_FORMAT_STRING)
-    set_tip(selection,tr('Select an unresolved or auto-routed clip to fill in its executable.','Selecciona un clip para rellenar el ejecutable.'))
-    previous_selection=settings_ref and obs.obs_data_get_string(settings_ref,'selected_clip') or ''
-    obs.obs_property_set_modified_callback(selection,function(props,_,s)
-        local selected=obs.obs_data_get_string(s,'selected_clip')
-        if selected==previous_selection then return false end
-        previous_selection=selected
-        local exe=''
-        for _,item in ipairs(queue) do
-            if item.src==selected and selectable(item) then exe=item.exe; break end
-        end
-        obs.obs_data_set_string(s,'manual_exe',exe)
-        rr.clip_info(props,s)
-        return true
-    end)
-    obs.obs_properties_add_button(p,'clip_page',tr('Show older clips','Ver anteriores'),function(props)
-        clip_page=clip_page%clip_pages+1
-        reset_selection(settings_ref)
-        return refresh_ui(props)
-    end)
-    set_tip(obs.obs_properties_add_text(p,'manual_exe',tr('Executable','Ejecutable'),obs.OBS_TEXT_DEFAULT),
-        tr('Executable filename, for example newgame.exe.','Nombre del ejecutable, por ejemplo newgame.exe.'))
-    set_tip(obs.obs_properties_add_text(p,'manual_folder',tr('Folder','Carpeta'),obs.OBS_TEXT_DEFAULT),
-        tr('Folder name only (e.g. Rocket League), or a direct subfolder path inside Base folder.','Nombre de carpeta o ruta de una subcarpeta directa de la carpeta base.'))
-    obs.obs_properties_add_button(p,'classify_clip',tr('Assign to selected clip','Asignar al clip seleccionado'),function(props)
-        if not settings_ref then return false end
-        local selected=obs.obs_data_get_string(settings_ref,'selected_clip')
-        local folder=extract_folder_name(obs.obs_data_get_string(settings_ref,'manual_folder'))
-        if not folder then note(tr('Enter a folder name only (e.g. Rocket League), not an outside path','Escribe el nombre de una carpeta, por ejemplo Rocket League')); return refresh_ui(props) end
-        for _,item in ipairs(queue) do
-            if item.src==selected and selectable(item) then
-                if not rr.assign(item,folder) then return refresh_ui(props) end
-                reset_selection(settings_ref)
-                if persist() then flush_ready() end
-                return refresh_ui(props)
-            end
-        end
-        note(tr('Select a pending clip','Selecciona un clip pendiente')); return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'apply_rule',tr('Save rule and reclassify','Guardar regla y reclasificar'),function(props)
-        if not settings_ref then return false end
-        local exe=obs.obs_data_get_string(settings_ref,'manual_exe'):lower():match('^%s*(.-)%s*$')
-        local folder=extract_folder_name(obs.obs_data_get_string(settings_ref,'manual_folder'))
-        if not executable(exe) or exe:find('=') or not folder then
-            note(tr('Enter an executable and a single folder name (e.g. Rocket League)','Escribe un ejecutable y el nombre de una carpeta')); return refresh_ui(props)
-        end
-        apply_editor(settings_ref,exe,folder)
-        return refresh_ui(props)
-    end)
-    local archive=obs.obs_properties_add_button(p,'confirm_old',tr('Confirm older folders','Confirmar carpetas anteriores'),function(props)
-        confirm_old()
-        return refresh_ui(props)
-    end)
-    set_tip(archive,tr('Stops tracking these auto-routed clips for future rule changes. Their files stay in the current folders.','Finaliza el seguimiento. Los clips permanecen en sus carpetas actuales.'))
-    set_tip(obs.obs_properties_add_text(p,'default_folder',tr('Unclassified folder','Carpeta sin clasificar'),obs.OBS_TEXT_DEFAULT),
-        tr('Subfolder for ambiguous or unrecognized clips. Existing preference is preserved.','Carpeta para clips sin juego reconocido.'))
-    set_tip(obs.obs_properties_add_bool(p,'subfolder_by_date',tr('Year-month subfolders','Subcarpetas por año y mes')),
-        tr('Place clips inside YYYY-MM subfolders within each game folder.','Organiza por AAAA-MM dentro de cada juego.'))
-    set_tip(obs.obs_properties_add_bool(p,'auto_start_replay_buffer',tr('Auto-start Replay Buffer','Iniciar búfer automáticamente')),
-        tr('Request Replay Buffer startup automatically after OBS finishes loading.','Inicia el búfer cuando OBS termine de cargar.'))
-    set_tip(obs.obs_properties_add_bool(p,'auto_create_game_folders',tr('Auto-create game folders','Crear carpetas de juegos')),
-        tr('Reuse matching folders or create new ones for unknown Game Capture games.','Reutiliza o crea carpetas para juegos nuevos.'))
-    obs.obs_properties_add_button(p,'undo',tr('Undo last move','Deshacer último movimiento'),function(props)
-        rr.undo();return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'last_clip',tr('Select last moved clip','Seleccionar último clip movido'),function(props)
-        local row=rr.last_available()
-        if row then
-            rr.clear_filters(settings_ref)
-            if row.phase=='done' then
-                row.phase='review'
-                if not persist() then row.phase='done';return refresh_ui(props) end
-            end
-            obs.obs_data_set_string(settings_ref,'selected_clip',row.src)
-            obs.obs_data_set_string(settings_ref,'manual_exe',row.exe)
-            local newer=0
-            for i=#queue,1,-1 do
-                if queue[i]==row then break end
-                if selectable(queue[i]) then newer=newer+1 end
-            end
-            clip_page=math.floor(newer/PAGE_SIZE)+1
-        else note(tr('No recent move','Sin movimientos recientes')) end
-        return refresh_ui(props)
-    end)
-    set_tip(obs.obs_properties_add_bool(p,'rr_display',tr('Display Capture (experimental)','Captura de pantalla (experimental)')),
-        tr('Allow discovery of fullscreen games in known libraries.','Descubre juegos a pantalla completa en bibliotecas conocidas.'))
-    set_tip(obs.obs_properties_add_text(p,'rr_template',tr('Filename template','Plantilla de nombre'),obs.OBS_TEXT_DEFAULT),
-        tr('Empty = original. Tokens: ','Vacío = original. Variables: ')..'{game} {date} {time} {original} {number} {category} {session}')
-    rr.add_preferences(p)
-    local lang=obs.obs_properties_add_list(p,'rr_language',tr('Language (reopen Scripts)','Idioma (reabre Scripts)'),obs.OBS_COMBO_TYPE_LIST,obs.OBS_COMBO_FORMAT_STRING)
-    obs.obs_property_list_add_string(lang,tr('Automatic','Automático'),'auto')
-    obs.obs_property_list_add_string(lang,'English','en')
-    obs.obs_property_list_add_string(lang,'Español','es')
-    set_tip(obs.obs_properties_add_path(p,'rr_transfer',tr('Settings folder','Carpeta de ajustes'),obs.OBS_PATH_DIRECTORY,nil,nil),
-        tr('ReplayRoute-settings.json. Empty = script folder.','ReplayRoute-settings.json. Vacío = carpeta del script.'))
-    obs.obs_properties_add_button(p,'rr_export',tr('Export settings','Exportar ajustes'),function(props)
-        rr.transfer(false);return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'rr_import',tr('Import and replace settings','Importar y reemplazar ajustes'),function(props)
-        rr.transfer(true);return refresh_ui(props)
-    end)
-    local unavailable=obs.obs_properties_add_list(p,'unavailable_clip',tr('Unavailable clips','Clips no disponibles'),
-        obs.OBS_COMBO_TYPE_LIST,obs.OBS_COMBO_FORMAT_STRING)
-    set_tip(unavailable,tr('Reconnect the drive and refresh to restore the list. Removing a reference leaves the file untouched.',
-        'Reconecta la unidad y actualiza para recuperar la lista. Quitar una referencia conserva el archivo.'))
-    obs.obs_properties_add_button(p,'forget_one',tr('Remove from history','Quitar del historial'),function(props)
-        rr.forget(false);return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'forget_all',tr('Clear unavailable clips…','Limpiar clips no disponibles…'),function(props)
-        rr.forget(true);return refresh_ui(props)
-    end)
-    obs.obs_properties_add_button(p,'cancel_forget',tr('Cancel','Cancelar'),function(props)
-        rr.confirm=nil;note(tr('History unchanged.','Historial sin cambios.'));return refresh_ui(props)
-    end)
-    local function show_options(props,_,settings)
-        if settings and obs.obs_data_get_bool(settings,'show_options') then prune_missing_clips() end
-        rr.show_section(props,settings)
-        obs.obs_property_set_description(obs.obs_properties_get(props,'status_info'),report())
-        return true
+    if settings_ref then
+        local current=section(settings_ref)
+        if value(settings_ref,'rr_section')~=current then obs.obs_data_set_string(settings_ref,'rr_section',current) end
+        rr.sync_styles(settings_ref)
     end
-    show_options(p,toggle,settings_ref)
-    obs.obs_property_set_modified_callback(toggle,show_options)
-    obs.obs_property_set_modified_callback(obs.obs_properties_get(p,'rr_section'),show_options)
+    rr.add_controls(p)
+    rr.add_paths(p)
+    set_tip(obs.obs_properties_add_bool(p,'auto_start_replay_buffer',tr('Auto-start Replay Buffer','Iniciar búfer automáticamente')),
+        tr('Start Replay Buffer after OBS loads.','Inicia el búfer cuando OBS termine de cargar.'))
+    set_tip(obs.obs_properties_add_bool(p,'auto_create_game_folders',tr('Auto-create game folders','Crear carpetas de juegos automáticamente')),
+        tr('Reuse matching folders or create new ones for unknown games.','Reutiliza o crea carpetas para juegos nuevos.'))
+    set_tip(obs.obs_properties_add_bool(p,'rr_display',tr('Display Capture (experimental)','Captura de pantalla (experimental)')),
+        tr('Recognize fullscreen games on the monitor captured by OBS. Test detection with the game in front.',
+            'Reconoce juegos a pantalla completa en el monitor capturado por OBS. Prueba la detección con el juego en primer plano.'))
+    local ignored=text_field(p,'rr_exclusions','Ignore apps (.exe, comma-separated)','Ignorar aplicaciones (.exe, separadas por comas)')
+    obs.obs_property_set_modified_callback(ignored,function(props,_,s)
+        if section(s)~='settings' then return false end
+        show_status(props,s)
+        return true
+    end)
+    -- A malformed legacy mapping must be repairable without resetting
+    -- all other preferences. Healthy installations never see this field.
+    if settings_ref and not parse_rules(value(settings_ref,'game_rules_v2')) then
+        local repair=obs.obs_properties_add_text(p,'game_rules_v2',tr('Repair saved rules (game.exe = Game)',
+            'Corregir reglas guardadas (juego.exe = Juego)'),obs.OBS_TEXT_MULTILINE)
+        obs.obs_property_set_modified_callback(repair,function(props,_,s)
+            show_status(props,s)
+            return true
+        end)
+    end
+    choices(p,'rr_language',tr('Language (reopen Scripts)','Idioma (reabre Scripts)'),{
+        {'auto','Automatic','Automático'},{'en','English','English'},{'es','Español','Español'}})
+    rr.add_clips(p)
+    local unavailable=choices(p,'unavailable_clip',tr('Unavailable clips','Clips no disponibles'),{})
+    set_tip(unavailable,tr('Reconnect the drive and refresh. Removing a reference keeps the file.',
+        'Reconecta la unidad y actualiza. Quitar una referencia conserva el archivo.'))
+    button(p,'forget_one','Remove from history','Quitar del historial',function() rr.forget(false) end)
+    button(p,'forget_all','Clear unavailable clips…','Limpiar clips no disponibles…',function() rr.forget(true) end)
+    button(p,'cancel_forget','Cancel','Cancelar',function()
+        rr.confirm=nil
+        note(tr('History unchanged.','Historial sin cambios.'))
+    end)
+    rr.show_section(p,settings_ref,true)
     return p
 end
 
 -- src/main.lua
 function script_load(s)
+    -- Older panels remembered a hidden subsection even when collapsed.
+    if obs.obs_data_has_user_value(s,'show_options') then
+        if not obs.obs_data_get_bool(s,'show_options') then
+            obs.obs_data_set_string(s,'rr_section','home')
+        elseif not obs.obs_data_has_user_value(s,'rr_section') then
+            obs.obs_data_set_string(s,'rr_section','clips')
+        end
+        obs.obs_data_unset_user_value(s,'show_options')
+    end
+    local current=section(s)
+    if obs.obs_data_get_string(s,'rr_section')~=current then obs.obs_data_set_string(s,'rr_section',current) end
     script_update(s)
-    sync_editor(s,true)
+    rr.sync_styles(s)
     if not restore() then return end
     loaded=true
-    note(tr('ReplayRoute 3.0.0 loaded; queue restored','ReplayRoute 3.0.0 · Cola restaurada'))
+    note(tr('ReplayRoute 3.7.0 loaded; queue restored','ReplayRoute 3.7.0 · Cola restaurada'),true)
     rr.resume_undo()
     rr.register_keys(s)
-    rr.refresh_libraries()
     obs.obs_frontend_add_event_callback(on_event)
     local signals=obs.obs_get_signal_handler()
     obs.signal_handler_connect(signals,'source_activate',on_visibility_change)
@@ -2784,11 +2828,10 @@ end
 function script_save(s)
     if loaded then
         rr.save_keys(s)
-        if not storage_ok then persist() end
+        if not storage_ok then resume_storage() end
     end
 end
 function script_unload()
-    rr.stop_notice()
     rr.stop_libraries()
     rr.unregister_keys()
     stop_queue_timer(); obs.timer_remove(start_buffer); obs.timer_remove(verify_buffer)
@@ -2801,7 +2844,7 @@ function script_unload()
     obs.timer_remove(sync_visible)
     clear_watches()
     obs.obs_frontend_remove_event_callback(on_event)
-    if loaded and (not storage_ok or rr.history_dirty) then persist() end
+    if loaded and (not storage_ok or rr.history_dirty or intent_id or append_row or not exists(state_path)) then persist() end
     loaded=false
     if settings_ref then obs.obs_data_release(settings_ref); settings_ref=nil end
 end

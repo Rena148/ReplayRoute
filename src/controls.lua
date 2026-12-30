@@ -10,168 +10,229 @@ local function text_field(p,name,en,es)
     return obs.obs_properties_add_text(p,name,tr(en,es),obs.OBS_TEXT_DEFAULT)
 end
 local function button(p,name,en,es,action)
-    obs.obs_properties_add_button(p,name,tr(en,es),function(props)
+    return obs.obs_properties_add_button(p,name,tr(en,es),function(props)
+        rr.feedback=nil
         if settings_ref then action(settings_ref,props) end
         return refresh_ui(props)
     end)
 end
 local function value(s,name) return s and obs.obs_data_get_string(s,name) or '' end
-local function read_filters(s)
-    rr.filter=value(s,'rr_filter')
-    if rr.filter=='' then rr.filter='all' end
-    rr.search=value(s,'rr_search'):lower()
-    rr.date_filter=value(s,'rr_date')
-end
-function rr.clear_filters(s)
-    for _,name in ipairs({'rr_search','rr_date','rr_filter'}) do obs.obs_data_set_string(s,name,name=='rr_filter' and 'all' or '') end
-    read_filters(s)
-end
-function rr.clip_info(p,s)
-    local path=value(s,'selected_clip')
-    local info=''
-    for _,item in ipairs(queue) do
-        if item.src==path and selectable(item) then
-            info=path..'\n'..rr.translate(item.reason or '')
-            if (item.origin_source or '')~='' then info=info..' · '..item.origin_source end
-            break
-        end
-    end
-    label(p,'rr_clip_info',info)
-    show(p,'rr_clip_info',info~='' and value(s,'rr_section')=='clips' and obs.obs_data_get_bool(s,'show_options'))
-end
-local function name_preview(p,_,s)
-    local layout,template=value(s,'rr_layout'),value(s,'rr_template')
-    local valid=rr.valid_layout(layout) and rr.valid_template(template)
-    local game=value(s,'manual_folder')
-    if not safe_folder(game) then game='Rocket League' end
-    label(p,'rr_sample',valid and rr.sample_path(game,layout,template) or tr('Invalid template','Plantilla no válida'))
-    show(p,'subfolder_by_date',layout=='' and value(s,'rr_section')=='paths' and obs.obs_data_get_bool(s,'show_options'))
-    return true
-end
+
 local sections={
-    games={'rr_find_game','rr_matches','game_rules_editor','retry','manual_exe','manual_folder','apply_rule',
-        'auto_create_game_folders','rr_manifests','rr_refresh_library','rr_exclusions','rr_display'},
-    clips={'rr_search','rr_filter','rr_date','rr_reset_filters','selected_clip','manual_exe','manual_folder',
-        'classify_clip','apply_rule','rr_undo_group','rr_revert_group'},
-    paths={'default_folder','subfolder_by_date','rr_layout','rr_template','rr_rename','rr_sample','rr_idle','rr_hint'},
-    shortcuts={'rr_shortcuts','rr_category_1','rr_category_2','rr_category_3','rr_notification','auto_start_replay_buffer'},
-    profiles={'rr_language','rr_transfer','rr_profile','rr_profile_save','rr_profile_load','rr_export','rr_import'},
-    diagnostics={'rr_recent'}
+    home={'test_detection','refresh'},
+    settings={'destination_base_dir','rr_folder_style','rr_name_style','rr_sample','auto_start_replay_buffer',
+        'auto_create_game_folders','rr_exclusions','rr_display','rr_language'},
+    clips={'selected_clip','refresh'}
 }
-local function refresh_games(p,_,s)
-    local search=value(s,'rr_find_game'):lower()
-    local list=control(p,'rr_matches')
-    obs.obs_property_list_clear(list)
-    obs.obs_property_list_add_string(list,tr('Choose a rule','Elige una regla'),'')
-    for line in rules_text():gmatch('[^\n]+') do
-        if line:lower():find(search,1,true) then
-            local exe=line:match('^(.-) = ')
-            obs.obs_property_list_add_string(list,line,exe)
-        end
-    end
-    return true
+local function section(s)
+    local name=value(s,'rr_section')
+    if sections[name] then return name end
+    if name=='games' then name=value(s,'rr_game_view') end
+    if name=='rule' or name=='list' then return 'clips' end
+    if name=='paths' or name=='detection' or name=='profiles' or name=='shortcuts' then return 'settings' end
+    return 'home'
 end
-function rr.show_section(p,s)
-    local visible=s and obs.obs_data_get_bool(s,'show_options')
-    local section=value(s,'rr_section')
-    if not sections[section] then section='clips' end
-    show(p,'rr_section',visible)
-    for _,names in pairs(sections) do for _,name in ipairs(names) do show(p,name,false) end end
-    if visible then for _,name in ipairs(sections[section]) do show(p,name,true) end end
-    local clips=visible and section=='clips'
-    read_filters(s)
-    fill_selector(p,clips)
-    rr.actions(p,clips)
-    rr.clip_info(p,s)
-    if visible and section=='paths' then name_preview(p,nil,s) end
-    if visible and section=='games' then refresh_games(p,nil,s) end
-    if clips then
-        local list=control(p,'rr_undo_group')
-        obs.obs_property_list_clear(list)
-        obs.obs_property_list_add_string(list,tr('Select an operation','Elige una operación'),'')
-        local groups=rr.undo_groups()
-        for _,g in ipairs(groups) do obs.obs_property_list_add_string(list,g.label,g.id) end
-        show(p,'rr_undo_group',#groups>0)
-        show(p,'rr_revert_group',#groups>0)
+
+-- OBS can call a modified handler before script_update. Validate the
+-- edited object, rather than a message left over from a previous keystroke.
+local function show_status(p,s,summary)
+    local view=section(s)
+    local validation
+    if view=='settings' then
+        local _,rule_error=parse_rules(value(s,'game_rules_v2'))
+        validation=rule_error or rr.preference_error(s) or ''
     end
-    local preview=visible and rr.preview and (section=='games' or section=='clips')
-    for _,name in ipairs({'rr_plan','rr_apply_all','rr_apply_new','rr_cancel_plan'}) do show(p,name,preview) end
-    if preview then label(p,'rr_plan',rr.preview.text) end
+    local message=report(view,validation,summary)
+    label(p,'status_info',message)
+    show(p,'status_info',message~='')
 end
-local function confirm_plan(action)
-    return function(s)
-        if not rr.preview then return end
-        local exe,folder
-        if rr.preview.manual then
-            exe=value(s,'manual_exe'):lower():match('^%s*(.-)%s*$')
-            folder=extract_folder_name(value(s,'manual_folder'))
-            if not executable(exe) or exe:find('=') or not folder then
-                rr.preview=nil;note(tr('Review the rule','Revisa la regla'));return
+
+local function selected_item(s)
+    local path=value(s,'selected_clip')
+    if path=='' then return end
+    for _,item in ipairs(queue) do
+        if item.src==path and selectable(item) then return item end
+    end
+end
+local function rule_exe(item)
+    local exe=item and executable(item.exe)
+    if exe and not exe:find('=') and not rr.exclusions[exe] then return exe end
+end
+local displayed_item
+local function correction(s,remember)
+    local item=selected_item(s)
+    if not item or (displayed_item and displayed_item~=item) then
+        reset_selection(s)
+        note(tr('Select the clip again.','Vuelve a elegir el clip.'))
+        return
+    end
+    local folder=extract_folder_name(value(s,'rr_clip_folder'))
+    if not folder then
+        note(tr('Enter a single folder name, e.g. Rocket League.','Escribe el nombre de una carpeta, por ejemplo Rocket League.'))
+        return
+    end
+    if not loaded or not storage_ok or config_error~='' or present(item.dst) or item.file_id=='?' then return end
+    if remember then
+        local exe=rule_exe(item)
+        if not exe then return end
+        local rules,err=parse_rules(value(s,'game_rules_v2'))
+        if not rules then note(err);return end
+        rules[exe]=folder
+        learned[exe]=nil
+        obs.obs_data_set_string(s,'learned_games',rules_text(learned))
+        obs.obs_data_set_string(s,'game_rules_v2',rules_text(rules))
+        script_update(s)
+        rr.clear_probe()
+        note(tr('Future clips only · ','Solo clips nuevos · ')..exe..' → '..folder)
+    elseif rr.assign(item,folder) then
+        reset_selection(s)
+        if persist() then flush_ready() end
+    end
+end
+
+-- Capture the exact targets displayed to the user. A new replay, hotkey
+-- or profile change can arrive before the next button press.
+local probe_exe,undo_seq,undo_path,blocked_item,blocked_id,redirect_base
+local function clip_info(p,s)
+    local item=section(s)=='clips' and selected_item(s)
+    displayed_item=item
+    local ready=item and loaded and storage_ok and config_error=='' and not present(item.dst)
+    local fix=ready and item.file_id~='?'
+    show(p,'rr_clip_info',item)
+    show(p,'rr_clip_folder',fix)
+    show(p,'classify_clip',fix)
+    show(p,'rr_rule_from_clip',fix and rule_exe(item))
+    blocked_item=ready and item.phase=='blocked' and item or nil
+    blocked_id,redirect_base=nil,nil
+    if item then
+        local info=item.src
+        if present(item.reason) then info=info..'\n'..rr.translate(item.reason) end
+        if present(item.origin_source) then info=info..' · '..item.origin_source end
+        if present(item.error) then info=info..'\n'..item.error end
+        if blocked_item then
+            if item.file_id=='?' then
+                blocked_id=rr.local_path(item.src) and rr.identity(item.src)
+                info=info..'\n'..tr('Check the file at this path before confirming.','Comprueba el archivo de esta ruta antes de confirmar.')
+            else
+                local base=rr.current_base(item)
+                if present(base) and key(base)~=key(rr.base(item)) then
+                    redirect_base=base
+                    info=info..'\n'..tr('Current destination · ','Destino actual · ')..base
+                end
             end
         end
-        apply_editor(s,exe,folder,action)
+        label(p,'rr_clip_info',info)
     end
+    show(p,'rr_confirm_file',blocked_id)
+    show(p,'rr_redirect',redirect_base)
+end
+local function actions(p,view,summary)
+    local clips=view=='clips'
+    local last=summary and summary.last
+    show(p,'rr_open',view=='home' and last)
+    local exe=view=='home' and rr.probe~='' and executable(rr.probe_exe)
+    probe_exe=exe and not exe:find('[,;]') and not rr.exclusions[exe] and exe or nil
+    show(p,'rr_ignore',probe_exe)
+    local counts=summary and summary.counts or {}
+    local blocked=(counts.blocked or 0)>(counts.unverified or 0) or counts.undoing
+    show(p,'retry_blocked',loaded and summary and (not storage_ok or blocked))
+    label(p,'retry_blocked',storage_ok and tr('Retry blocked clips','Reintentar clips bloqueados')
+        or tr('Retry saving queue','Reintentar guardar la cola'))
+    undo_seq,undo_path=nil,nil
+    if clips and last and storage_ok and rr.local_path(last.undo_from) and not exists(last.undo_from) then
+        undo_seq,undo_path=last.seq or '0',last.src
+        label(p,'undo',tr('Undo last move · ','Deshacer último movimiento · ')..get_filename_from_path(last.src))
+    end
+    show(p,'undo',undo_path)
+end
+
+local drawn_view
+function rr.show_section(p,s,reconcile)
+    local view=section(s)
+    drawn_view=view
+    local clips=view=='clips'
+    if reconcile and clips then prune_missing_clips() end
+    local summary=rr.panel_summary(view)
+    for _,names in pairs(sections) do for _,name in ipairs(names) do show(p,name,false) end end
+    for _,name in ipairs(sections[view]) do show(p,name,true) end
+    local guide=view=='home' and tr('Test detection to preview the next destination without saving.',
+        'Prueba la detección para ver el próximo destino sin guardar.')
+        or clips and tr('Choose a clip and enter a game folder. Remember affects future clips only.',
+            'Elige un clip y escribe la carpeta del juego. Recordar solo afecta a los clips nuevos.')
+        or tr('Leave the destination empty to follow OBS. To ignore an app, enter its name, e.g. fpsaimtrainer.exe.',
+            'Deja el destino vacío para seguir a OBS. Para ignorar una aplicación, escribe su nombre, por ejemplo fpsaimtrainer.exe.')
+    label(p,'rr_guide',guide)
+    if control(p,'game_rules_v2') then show(p,'game_rules_v2',view=='settings') end
+    fill_selector(p,clips,summary)
+    clip_info(p,s)
+    actions(p,view,summary)
+    rr.show_paths(p,nil,s)
+    show_status(p,s,summary)
 end
 function rr.add_controls(p)
+    local menu=choices(p,'rr_section',tr('Section','Sección'),{
+        {'home','Home','Inicio'},{'settings','Settings','Configuración'},{'clips','Fix and undo','Corregir y deshacer'}})
+    obs.obs_property_set_modified_callback(menu,function(props,_,s)
+        if section(s)==drawn_view then return false end
+        rr.feedback=nil
+        rr.clear_probe()
+        rr.show_section(props,s,true)
+        return true
+    end)
+    obs.obs_properties_add_text(p,'status_info','',obs.OBS_TEXT_INFO)
+    obs.obs_properties_add_text(p,'rr_guide','',obs.OBS_TEXT_INFO)
     button(p,'rr_open','Open last clip folder','Abrir carpeta del último clip',rr.open_last_folder)
-    choices(p,'rr_section',tr('Section','Sección'),{
-        {'clips','Clips and undo','Clips y deshacer'},{'games','Games and detection','Juegos y detección'},
-        {'paths','Filenames and folders','Nombres y carpetas'},{'shortcuts','Shortcuts and alerts','Atajos y avisos'},
-        {'profiles','Profiles and language','Perfiles e idioma'},{'diagnostics','Diagnostics','Diagnóstico'}})
-    obs.obs_properties_add_text(p,'rr_plan','',obs.OBS_TEXT_INFO)
-    button(p,'rr_apply_all','Apply to tracked clips','Aplicar a clips en seguimiento',confirm_plan('all'))
-    button(p,'rr_apply_new','Future clips only','Solo clips nuevos',confirm_plan('future'))
-    button(p,'rr_cancel_plan','Cancel preview','Cancelar vista previa',function() rr.preview=nil end)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_find_game','Search rules','Buscar reglas'),refresh_games)
-    local rules=choices(p,'rr_matches',tr('Saved rules','Reglas guardadas'),{})
-    obs.obs_property_set_modified_callback(rules,function(_,_,s)
-        local exe=value(s,'rr_matches')
-        if not game_rules[exe] then return false end
-        obs.obs_data_set_string(s,'manual_exe',exe)
-        obs.obs_data_set_string(s,'manual_folder',game_rules[exe])
-        return true
+    button(p,'test_detection','Test detection','Probar detección',rr.test_detection)
+    button(p,'rr_ignore','Ignore this program','Ignorar este programa',function(s)
+        if not probe_exe or rr.probe=='' or probe_exe~=rr.probe_exe then return end
+        local raw=value(s,'rr_exclusions')
+        local list=read_exclusions(raw)
+        if not list then note(rr.preference_error(s));return end
+        if not list[probe_exe] then
+            obs.obs_data_set_string(s,'rr_exclusions',(raw~='' and raw..', ' or '')..probe_exe)
+            script_update(s)
+        end
+        note(tr('Ignored · ','Se ignorará · ')..probe_exe)
+        rr.clear_probe()
+    end)
+    obs.obs_properties_add_button(p,'refresh',tr('Refresh status','Actualizar estado'),function(props)
+        rr.feedback=nil
+        rr.clear_probe()
+        return refresh_ui(props,true)
+    end)
+    button(p,'retry_blocked','Retry blocked clips','Reintentar clips bloqueados',function()
+        if storage_ok then retry(true) else resume_storage() end
     end)
 end
-function rr.add_filters(p)
-    local function filter_changed(props,_,s)
-        clip_page=1
-        local visible=obs.obs_data_get_bool(s,'show_options') and value(s,'rr_section')=='clips'
-        read_filters(s);fill_selector(props,visible);rr.clip_info(props,s)
+function rr.add_clips(p)
+    local selection=choices(p,'selected_clip',tr('Clip to correct','Clip para corregir'),{})
+    previous_selection=value(settings_ref,'selected_clip')
+    obs.obs_property_set_modified_callback(selection,function(props,_,s)
+        local selected=value(s,'selected_clip')
+        if selected==previous_selection then return false end
+        previous_selection=selected
+        obs.obs_data_set_string(s,'rr_clip_folder','')
+        rr.feedback=nil
+        clip_info(props,s)
         return true
-    end
-    obs.obs_property_set_modified_callback(text_field(p,'rr_search','Search clips or games','Buscar clips o juegos'),filter_changed)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_date','Date (YYYY-MM-DD)','Fecha (AAAA-MM-DD)'),filter_changed)
-    local filter=choices(p,'rr_filter',tr('Status','Estado'),{
-        {'all','All tracked','En seguimiento'},{'unclassified','Unclassified','Sin clasificar'},
-        {'auto_routed','Automatic','Automáticos'},{'blocked','Blocked','Bloqueados'},
-        {'pending','Pending','Pendientes'},{'undone','Restored','Restaurados'},{'review','Review','En revisión'}})
-    obs.obs_property_set_modified_callback(filter,filter_changed)
-    button(p,'rr_reset_filters','Clear filters','Limpiar filtros',function(s) clip_page=1;rr.clear_filters(s) end)
+    end)
+    button(p,'clip_page','Show older clips','Ver anteriores',function(s)
+        clip_page=clip_page%clip_pages+1
+        reset_selection(s)
+    end)
     obs.obs_properties_add_text(p,'rr_clip_info','',obs.OBS_TEXT_INFO)
-    choices(p,'rr_undo_group',tr('Recent operations','Operaciones recientes'),{})
-    button(p,'rr_revert_group','Undo selected operation','Deshacer operación seleccionada',function(s)
-        if rr.undo_batch(value(s,'rr_undo_group')) then obs.obs_data_set_string(s,'rr_undo_group','') end
+    button(p,'rr_confirm_file','Confirm file and retry','Confirmar archivo y reintentar',function(s)
+        if blocked_id and selected_item(s)==blocked_item then rr.confirm_file(blocked_item,blocked_id) end
     end)
-end
-function rr.add_preferences(p)
-    obs.obs_properties_add_bool(p,'rr_manifests',tr('Use local Steam and Epic titles','Usar títulos locales de Steam y Epic'))
-    button(p,'rr_refresh_library','Refresh local libraries','Actualizar bibliotecas locales',function() rr.refresh_libraries() end)
-    text_field(p,'rr_exclusions','Ignore apps (.exe, comma-separated)','Ignorar aplicaciones (.exe, separadas por comas)')
-    obs.obs_properties_add_text(p,'rr_hint',tr('Use / between folders. Example','Separa las carpetas con /. Ejemplo')..
-        '  {game}/{category}/{date}\n{year} · {month} · {session}',obs.OBS_TEXT_INFO)
-    obs.obs_property_set_modified_callback(text_field(p,'rr_layout','Folder template','Plantilla de carpetas'),name_preview)
-    obs.obs_property_set_modified_callback(control(p,'rr_template'),name_preview)
-    obs.obs_properties_add_text(p,'rr_sample','',obs.OBS_TEXT_INFO)
-    obs.obs_properties_add_bool(p,'rr_rename',tr('Update game in filename when reclassifying','Actualizar el juego en el nombre al reclasificar'))
-    text_field(p,'rr_idle','Session break (minutes)','Pausa de sesión (minutos)')
-    obs.obs_properties_add_text(p,'rr_shortcuts',tr('Bind ReplayRoute actions in OBS Settings → Hotkeys. Reload to refresh the names.',
-        'Asigna las acciones de ReplayRoute en Ajustes → Atajos de OBS. Recarga para actualizar los nombres.'),obs.OBS_TEXT_INFO)
-    for i=1,3 do text_field(p,'rr_category_'..i,'Category '..i,'Categoría '..i) end
-    choices(p,'rr_notification',tr('Notifications','Avisos'),{{'off','Silent','Silencio'},
-        {'sound','Sound','Sonido'},{'visual','Windows notification','Aviso de Windows'},{'errors','Errors only','Solo errores'}})
-    text_field(p,'rr_profile','Profile name','Nombre de perfil')
-    button(p,'rr_profile_save','Save or replace profile','Guardar o reemplazar perfil',function(s) rr.transfer(false,value(s,'rr_profile')) end)
-    button(p,'rr_profile_load','Load profile','Cargar perfil',function(s) rr.transfer(true,value(s,'rr_profile')) end)
-    obs.obs_properties_add_text(p,'rr_recent',tr('Refresh to check status. Full details in Script Log.',
-        'Actualiza para ver el estado. Consulta el registro del script para ver los detalles.'),obs.OBS_TEXT_INFO)
+    button(p,'rr_redirect','Retry with current destination','Reintentar con destino actual',function(s)
+        if redirect_base and selected_item(s)==blocked_item and rr.current_base(blocked_item)==redirect_base then
+            rr.redirect(blocked_item)
+        end
+    end)
+    set_tip(text_field(p,'rr_clip_folder','Game folder','Carpeta del juego'),'Rocket League')
+    button(p,'classify_clip','Move only this clip','Mover solo este clip',function(s) correction(s,false) end)
+    button(p,'rr_rule_from_clip','Remember for future clips','Recordar para próximos clips',function(s) correction(s,true) end)
+    button(p,'undo','Undo last move','Deshacer último movimiento',function()
+        if undo_path then rr.undo(undo_seq,undo_path) end
+    end)
 end

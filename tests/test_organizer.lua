@@ -37,6 +37,7 @@ function o.obs_data_save_json_safe(d,path)
 end
 o.obs_data_create_from_json_file=native_json.preferences
 function o.obs_data_has_user_value(d,key) return d[key]~=nil end
+function o.obs_data_unset_user_value(d,key) d[key]=nil end
 function o.obs_data_create_from_json_file_safe(path) return native_json.load(path) end
 function o.timer_add(f,ms) timers[f]=ms end
 function o.timer_remove(f) timers[f]=nil end
@@ -133,6 +134,8 @@ if os.getenv('RR_TEST_CASE') then
     timers=timers, get=function() return OBS_ORGANIZER_TEST end,
     focus=function(exe,path,full,monitor) focused,focused_path,fullscreen,focus_monitor=exe,path,full,monitor end,
     reload=function() script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
+    -- Release mock callbacks, but suppress checkpointing as on a power cut.
+    crash=function() datafail=true;script_unload();datafail=false;load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
     fail=function(value) datafail=value end,advance=function(secs) now=now+secs*1000000000 end,
     event=function(kind) for f in pairs(callbacks) do f(kind) end end}
  dofile(os.getenv('RR_TEST_CASE'))(h)
@@ -145,6 +148,9 @@ t.enqueue(p); t.enqueue(p); assert(#t.queue==1,'duplicate enqueue')
 tick_all(); assert(t.queue[1].phase=='unclassified' and read(t.queue[1].src)=='original')
 settings.game_rules_v2=settings.game_rules_v2..'\nnewgame.exe = New Game'
 script_update(settings); t.retry(); tick_all()
+assert(t.queue[1].phase=='unclassified','a new rule moved an old replay')
+assert(t.rr.assign(t.queue[1],'New Game') and t.persist())
+tick_all()
 assert(t.queue[1].phase=='done' and t.queue[1].src:find('New Game',1,true))
 -- Existing destination must survive; actual Windows rename flags tested.
 p=write('one.mp4','second')
@@ -164,7 +170,7 @@ p=root..'/missing.mp4';t.enqueue(p);tick_all();assert(t.queue[4].phase=='blocked
 p=write('storage.mp4','keep');datafail=true;t.enqueue(p);tick_all();assert(read(p)=='keep')
 datafail=false;t.retry();tick_all();assert(t.queue[5].phase=='done')
 -- UI fields/buttons exist and malformed rules stop processing.
-local props=script_properties(); assert(props.apply_rule and props.classify_clip and props.retry and props.refresh)
+local props=script_properties(); assert(not props.apply_rule and props.classify_clip and props.retry_blocked and props.refresh)
 props.refresh(props); assert(props.status_info.description:find('Replay Buffer',1,true))
 -- Real Win32 exclusive lock: retries stop after six attempts, original survives.
 local ffi=require('ffi')
@@ -183,7 +189,7 @@ k.CloseHandle(handle);assert(read(p)=='locked');t.retry();tick_all();assert(t.qu
 scene.items={capture('a.exe'),capture('b.exe')}
 p=write('ambiguous.mp4','manual');t.enqueue(p);tick_all()
 assert(t.queue[7].phase=='unclassified')
-settings.selected_clip=t.queue[7].src;settings.manual_folder='Manual'
+settings.selected_clip=t.queue[7].src;settings.rr_clip_folder='Manual'
 props.classify_clip(props);tick_all();assert(t.queue[7].phase=='done' and t.queue[7].src:find('Manual',1,true))
 -- A new recording can reuse a previous original name after the old one moved.
 scene.items={capture('newgame.exe')}
@@ -214,6 +220,8 @@ auto_item=t.queue[#t.queue];assert(auto_item.routing=='auto' and auto_item.phase
 assert(settings.game_rules_v2:find('brandnew.exe = brandnew',1,true))
 settings.game_rules_v2=settings.game_rules_v2:gsub('brandnew%.exe = brandnew','brandnew.exe = Brand New Game')
 script_update(settings);t.retry();tick_all()
+assert(auto_item.phase=='auto_routed' and t.rr.assign(auto_item,'Brand New Game') and t.persist())
+tick_all()
 assert(auto_item.phase=='done' and auto_item.routing=='' and auto_item.src:find('Brand New Game',1,true))
 assert(k.GetFileAttributesW(wide(root..'/dest/brandnew'))==4294967295,'empty auto-created folder was not pruned')
 -- Existing folders are reused by normalized name, and technical suffixes are stripped.
@@ -260,10 +268,8 @@ settings.destination_base_dir=root..'/.clips'
 settings.auto_create_game_folders=true
 script_update(settings)
 props=script_properties()
--- Leave the editor open while a new game is learned. Typing a partial rename
--- must not reroute an existing clip or overwrite a concurrently learned rule.
-local before=settings.game_rules_editor
-settings.game_rules_editor=before..'\nextra.exe = Par'
+-- An old rules editor draft must not overwrite a concurrently learned game.
+settings.game_rules_editor='extra.exe = Par'
 script_update(settings)
 local game=capture('stale.exe','Fullscreen')
 game.settings.capture_mode='any_fullscreen'
@@ -279,21 +285,16 @@ local first=t.queue[#t.queue]
 assert(first.exe=='unseen.exe' and first.phase=='auto_routed' and read(first.src)=='first full-screen replay')
 assert(first.src:find('\\.clips\\unseen\\',1,true) and settings.game_rules_v2:find('unseen.exe = unseen',1,true))
 assert(not settings.game_rules_v2:find('extra.exe',1,true),'draft applied during typing')
-settings.game_rules_editor=before..'\nextra.exe = '
-settings.manual_exe='manualcheck.exe';settings.manual_folder='Manual Check'
-props.apply_rule(props)
-assert(t.report():find('Fix Game list first:',1,true))
-assert(not settings.game_rules_v2:find('manualcheck.exe',1,true) and not settings.game_rules_v2:find('extra.exe',1,true),'invalid draft committed')
-settings.manual_exe='';settings.manual_folder=''
-settings.game_rules_editor=before..'\nextra.exe = Example'
-props.retry(props);tick_all()
-assert(settings.game_rules_v2:find('unseen.exe = unseen',1,true),'lost new game while editing')
-settings.game_rules_editor=settings.game_rules_editor:gsub('unseen%.exe = unseen','unseen.exe = Real Name')
-script_update(settings);tick_all();assert(first.phase=='auto_routed')
-props.retry(props);tick_all()
-assert(first.phase=='auto_routed' and read(first.src)=='first full-screen replay','preview moved the clip')
-props.rr_apply_all(props);tick_all()
-assert(first.phase=='done' and first.src:find('\\Real Name\\',1,true) and read(first.src)=='first full-screen replay')
+settings.rr_section='clips';script_update(settings)
+props=script_properties()
+settings.selected_clip=first.src
+props.selected_clip.modified(props,props.selected_clip,settings)
+settings.rr_clip_folder='Real Name'
+props.rr_rule_from_clip(props);tick_all()
+assert(settings.game_rules_v2:find('unseen.exe = Real Name',1,true))
+assert(first.phase=='auto_routed' and read(first.src)=='first full-screen replay','future rule moved the clip')
+props.classify_clip(props);tick_all()
+assert(first.phase=='done' and first.src:find('Real Name',1,true) and read(first.src)=='first full-screen replay')
 
 -- Native process enumeration: the test host really is running; the synthetic
 -- game below isn't. Simulated hook/loss signals arrive before any save.
@@ -338,9 +339,8 @@ assert(select(2,t.detect())==nil,'re-enabled source inherited grace')
 -- Foreground detection alone must never seed new installations.
 scene.items={};focused='unknown.exe';assert(select(2,t.detect())==nil)
 focused='test-desktop.exe'
-settings.manual_exe='cs2.exe';settings.manual_folder='CS2';props.apply_rule(props)
-settings.manual_exe='valorant.exe';settings.manual_folder='Valorant';props.apply_rule(props)
-settings.manual_exe='';settings.manual_folder=''
+settings.game_rules_v2=settings.game_rules_v2..'\ncs2.exe = CS2\nvalorant.exe = Valorant'
+script_update(settings)
 
 local win={name='Window',id='window_capture',hooked=true,hook_exe='discord.exe'}
 scene.items={win};focused='valorant.exe'
@@ -361,8 +361,8 @@ assert(t.detect()=='unused.exe','configured fallback unavailable on older source
 focused='valorant.exe';assert(select(2,t.detect())==nil,'conflicting weak capture and foreground')
 scene.items={};assert(select(2,t.detect())=='Valorant');focused='test-desktop.exe'
 
--- The selector suggests an executable but lets the user clear or edit it.
-settings.show_options=true;script_update(settings);props=script_properties()
+-- Clip selection opens single-file actions without touching a rule draft.
+settings.rr_section='clips';script_update(settings);props=script_properties()
 local function select_clip(path)
  settings.selected_clip=path
  props.selected_clip.modified(props,props.selected_clip,settings)
@@ -370,10 +370,9 @@ end
 local manual={src=write('unmoved.mp4','manual clip'),exe='example.exe',phase='unclassified',month='2000-01',attempts=0}
 local reclass={src=write('reclass.mp4','reclassify me'),exe='reclass.exe',phase='unclassified',month='2000-01',attempts=0}
 table.insert(t.queue,manual);table.insert(t.queue,reclass)
-select_clip(manual.src);assert(settings.manual_exe=='example.exe')
-select_clip('');assert(settings.manual_exe=='')
--- Old auto-routed receipts are archived only on request, after a successful
--- queue write. User files, current-month clips and unresolved cases survive.
+select_clip(manual.src);assert(props.rr_rule_from_clip.visible)
+select_clip('');assert(not props.rr_rule_from_clip.visible)
+-- Existing receipts can be reviewed without a manual archive operation.
 for i=1,56 do
  table.insert(t.queue,{src=write('older'..i..'.mp4','old clip '..i),exe='example.exe',phase='auto_routed',month='2000-01',routing='auto'})
 end
@@ -381,33 +380,27 @@ local keep_file=write('archive.mp4','already saved')
 local old={src=keep_file,exe='old.exe',phase='auto_routed',month='2000-01',routing='auto'}
 local current={src=write('current.mp4','current clip'),exe='current.exe',phase='auto_routed',month=os.date('%Y-%m'),routing='auto'}
 table.insert(t.queue,old);table.insert(t.queue,current)
-props.refresh(props);assert(#props.selected_clip.values==51 and props.clip_page.visible and props.confirm_old.visible)
+props.refresh(props);assert(#props.selected_clip.values==51 and props.clip_page.visible and not props.confirm_old)
 local newest=props.selected_clip.values[2];props.clip_page(props);assert(props.selected_clip.values[2]~=newest)
 props.clip_page(props);assert(props.selected_clip.values[2]==newest)
--- Paging must reset selection state so re-selecting the same clip refills manual_exe.
-select_clip(reclass.src);assert(settings.manual_exe=='reclass.exe')
-props.clip_page(props);assert(settings.selected_clip=='' and settings.manual_exe=='')
-props.clip_page(props);select_clip(reclass.src);assert(settings.manual_exe=='reclass.exe','stale previous_selection blocked refill')
-settings.manual_folder=root..'/.clips/Manual Reassigned';props.classify_clip(props)
-assert(settings.selected_clip=='' and settings.manual_exe=='','classify_clip did not clear selection')
+-- Paging resets the correction field, including on reselecting the same clip.
+select_clip(reclass.src);assert(props.classify_clip.visible)
+settings.rr_clip_folder='Old draft'
+props.clip_page(props);assert(settings.selected_clip=='' and settings.rr_clip_folder=='')
+props.clip_page(props);select_clip(reclass.src);assert(props.classify_clip.visible and settings.rr_clip_folder=='')
+settings.rr_clip_folder=root..'/.clips/Manual Reassigned';props.classify_clip(props)
+assert(settings.selected_clip=='' and settings.rr_clip_folder=='','classify_clip did not clear selection')
 assert(reclass.phase=='done' and reclass.src:find('Manual Reassigned',1,true),'classify_clip should move and refresh immediately')
-for _,v in ipairs(props.selected_clip.values) do assert(v~=reclass.src,'moved clip stayed in selector') end
 assert(props.status_info.description:find('Saved:',1,true))
-settings.manual_folder=''
--- Reject an outside path passed to Folder without modifying rules.
-settings.manual_exe='badpath.exe';settings.manual_folder='C:\\Outside\\Folder'
-props.apply_rule(props);assert(not settings.game_rules_v2:find('badpath.exe',1,true))
-settings.manual_exe='';settings.manual_folder=''
--- Confirming old auto-routed clips clears a stale selection and preserves files.
-select_clip(old.src);assert(settings.manual_exe=='old.exe')
-datafail=true;props.confirm_old(props);datafail=false
-assert(old.phase=='auto_routed' and read(keep_file)=='already saved')
-props.confirm_old(props)
-assert(settings.selected_clip=='' and settings.manual_exe=='','stale selection survived archive')
-assert(not props.confirm_old.visible and not props.clip_page.visible and read(keep_file)=='already saved')
+-- Reject an outside path for both single-clip correction and future saves.
+select_clip(old.src);assert(props.rr_rule_from_clip.visible)
+settings.rr_clip_folder='C:\\Outside\\Folder'
+props.classify_clip(props);props.rr_rule_from_clip(props)
+assert(not settings.game_rules_v2:find('old.exe',1,true) and read(keep_file)=='already saved')
+assert(old.phase=='auto_routed' and t.persist())
 local saved=native_json.load(root..'/obs_organizer_state.json')
 local by_path={};for _,row in ipairs(saved.queue) do by_path[row.src]=row.phase end
-assert(by_path[keep_file]=='done' and by_path[current.src]=='auto_routed' and by_path[manual.src]=='unclassified')
+assert(by_path[keep_file]=='auto_routed' and by_path[current.src]=='auto_routed' and by_path[manual.src]=='unclassified')
 -- Deleting clips from disk prunes unclassified/auto_routed entries on refresh when Base folder exists.
 os.remove(manual.src);os.remove(current.src)
 local missing_blocked={src=root..'/missing_blocked.mp4',exe='blocked.exe',phase='blocked',attempts=8,month='2000-01'}
@@ -420,7 +413,7 @@ assert(not has_val[missing_blocked.src],'unavailable clip leaked into the normal
 local found_missing=false
 for _,v in ipairs(props.unavailable_clip.values) do if v==missing_blocked.src then found_missing=true end end
 assert(found_missing,'missing blocked clip should be in unavailable references')
-assert(props.status_info.description:find('Unclassified: 0',1,true) and props.status_info.description:find('Auto-routed (available for renaming): 0',1,true))
+assert(t.report():find('Unavailable clips:',1,true))
 local saved_after=native_json.load(root..'/obs_organizer_state.json')
 local kept_blocked=false
 for _,row in ipairs(saved_after.queue) do
@@ -437,7 +430,9 @@ local prev_base=settings.destination_base_dir
 settings.destination_base_dir=root..'/unmounted_drive';script_update(settings)
 props.refresh(props)
 local still_queued=false;for _,v in ipairs(props.selected_clip.values) do if v==gone_clip then still_queued=true end end
-assert(still_queued,'clips should not be pruned when Base folder is missing')
+local retained=false
+for _,r in ipairs(t.queue) do if r.src==gone_clip then retained=true end end
+assert(retained,'clips should not be pruned when Base folder is missing')
 settings.destination_base_dir=prev_base;script_update(settings)
 props.refresh(props)
 for _,v in ipairs(props.selected_clip.values) do assert(v~=gone_clip,'deleted clip was not pruned once Base folder returned') end
@@ -455,10 +450,27 @@ dofile('tests/test_v24.lua')({
     get=function() return OBS_ORGANIZER_TEST end,
     focus=function(exe,path,full) focused,focused_path,fullscreen=exe,path,full end,
     reload=function() script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
+    -- Release mock callbacks, but suppress checkpointing as on a power cut.
+    crash=function() datafail=true;script_unload();datafail=false;load_router();script_load(settings);t=OBS_ORGANIZER_TEST end,
     fail=function(value) datafail=value end, runner=ffi.string(pathbuf),event=event
 })
-settings.game_rules_v2='invalid';script_update(settings)
+-- A cold load without any valid rules must fail closed.
+settings.game_rules_v2='invalid';script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST
 p=write('invalid.mp4','keep');t.enqueue(p);tick_all();assert(read(p)=='keep')
+settings.rr_section='settings'
+props=script_properties()
+assert(props.game_rules_v2.visible)
+settings.game_rules_v2='cs2.exe = CS2'
+props.game_rules_v2.modified(props,props.game_rules_v2,settings);script_update(settings)
+assert(timers[t.tick] and t.tick() and read(t.queue[#t.queue].src)=='keep')
+assert(not script_properties().game_rules_v2)
+settings.destination_base_dir='../bad'
+settings.rr_exclusions='fpsaimtrainer.exe, unfinished'
+script_unload();load_router();script_load(settings);t=OBS_ORGANIZER_TEST
+assert(t.rr.exclusions['fpsaimtrainer.exe'])
+p=write('invalid-base.mp4','safe');t.enqueue(p);assert(not t.tick() and read(p)=='safe')
+settings.destination_base_dir=root..'/repaired';script_update(settings)
+assert(t.tick() and read(root..'/repaired/CS2/invalid-base.mp4')=='safe')
 script_unload()
 assert(refs==0 and outstanding==0 and not next(core_signals) and not next(timers),'OBS resource leak')
-print('PASS: hook routing, Alt-Tab, scene isolation, rules, paths, paging, archive, recovery and non-overwriting moves')
+print('PASS: hook routing, Alt-Tab, scene isolation, rules, paths, paging, future-only rules, recovery and non-overwriting moves')

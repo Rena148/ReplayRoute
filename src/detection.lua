@@ -25,7 +25,10 @@ local function matching_display(displays,hwnd)
     device.cb=ffi.sizeof(device)
     for i=0,31 do
         if user32.EnumDisplayDevicesW(info.device,i,device,1)==0 then break end
-        if bit.band(device.flags,1)~=0 then return displays[from_wide(device.id):lower()] end
+        if bit.band(device.flags,1)~=0 then
+            local source=displays[from_wide(device.id):lower()]
+            if source then return source end
+        end
     end
 end
 function rr.fullscreen(hwnd)
@@ -63,7 +66,11 @@ local function retain_running(recent)
         entry[0].dwSize=ffi.sizeof('PROCESSENTRY32W')
         local more=kernel32.Process32FirstW(snapshot,entry)
         while more~=0 do
-            missing[from_wide(entry[0].szExeFile):lower()]=nil
+            local exe=from_wide(entry[0].szExeFile):lower()
+            local watch=recent[exe]
+            if watch and (not watch.path or key(watch.path)==key(process_path(entry[0].th32ProcessID))) then
+                missing[exe]=nil
+            end
             if not next(missing) then break end
             more=kernel32.Process32NextW(snapshot,entry)
         end
@@ -154,12 +161,24 @@ local function capture_targets()
     local unidentified_game=false
     local other_window,displays=false,nil
     local sources,paths={},{}
+    local excluded_live,excluded_target=false,false
+    local function add_live(exe,kind,name,path)
+        -- A second, deliberately ignored source must not turn one
+        -- unambiguous live game into a conflict.
+        if rr.exclusions[exe] then excluded_live=true;return end
+        -- Two captures can both be named game.exe but belong to different
+        -- installations. Retain the full path if only one source supplies it.
+        local previous=live[exe] and paths[exe]
+        if previous and path and key(previous)~=key(path) then unidentified_game=true end
+        paths[exe]=path or previous
+        if not live[exe] or kind=='Game Capture' then live[exe]=kind; sources[exe]=name end
+    end
     local function inspect(source,id,kind)
         local hooked,exe,path=hook_info(source)
         local name=obs.obs_source_get_name(source) or ''
         if kind=='window_capture' then
             if hooked and exe and (game_rules[exe] or (rr.exclusions and rr.exclusions[exe])) then
-                if not live[exe] then live[exe]='Window Capture'; sources[exe]=name end
+                add_live(exe,'Window Capture',name,path)
             elseif hooked then
                 other_window=name
             end
@@ -169,21 +188,26 @@ local function capture_targets()
         if hooked then
             if watch then remember(watch,exe,path) end
             if exe then
-                live[exe]='Game Capture'; sources[exe]=name; paths[exe]=path
+                add_live(exe,'Game Capture',name,path)
             else unidentified_game=true end
             return
         end
         local target=configured_game(source)
-        if target then configured[target]=true; sources[target]=sources[target] or name end
+        if target then
+            if rr.exclusions[target] then excluded_target=true
+            else configured[target]=true; sources[target]=sources[target] or name end
+        end
         if watch and watch.exe then
             -- If a loss signal was missed, count from the last positive observation.
             watch.lost=watch.lost or watch.seen
-            if obs.os_gettime_ns()-watch.lost <= GRACE_NS then
+            if obs.os_gettime_ns()-watch.lost > GRACE_NS then
+                watch.exe=nil
+            elseif rr.exclusions[watch.exe] then
+                excluded_target=true
+            else
                 recent[watch.exe]=watch
                 sources[watch.exe]=sources[watch.exe] or name
-                paths[watch.exe]=paths[watch.exe] or watch.path
-            else
-                watch.exe=nil
+                if not live[watch.exe] then paths[watch.exe]=paths[watch.exe] or watch.path end
             end
         end
     end
@@ -222,50 +246,66 @@ local function capture_targets()
     if scene_id~=program_scene then clear_watches(); program_scene=scene_id end
     if s then walk(obs.obs_scene_from_source(s),0); obs.obs_source_release(s) end
     for id in pairs(watches) do if not visited[id] then release_watch(id) end end
-    return live,configured,recent,unidentified_game,other_window,displays,sources,paths
+    if auto_create_game_folders and (next(watches) or (rr.display and displays and next(displays))) then
+        rr.ensure_libraries()
+    end
+    return live,configured,recent,unidentified_game,other_window,displays,sources,paths,excluded_live,excluded_target
 end
 local function folder_match_key(s)
     return (s or ''):lower():gsub('[%s_%-%.]+','')
 end
-local function clean_game_stem(exe)
-    local raw=exe:match('^(.*)%.exe$')
-    if not raw then return nil end
+local function clean_stem(raw)
     local trimmed=raw
-    local suffixes={'%-win64%-shipping$','%-win32%-shipping$','%-shipping$','[_%-]dx12$','[_%-]dx11$','[_%-]vulkan$'}
-    local changed=true
-    while changed do
-        changed=false
-        for _,pat in ipairs(suffixes) do
-            local next_stem=trimmed:gsub(pat,'')
-            if next_stem~=trimmed then trimmed=next_stem; changed=true end
-        end
+    if raw:find('[_%-]') then
+        local previous
+        repeat
+            previous=trimmed
+            trimmed=trimmed:gsub('%-win64%-shipping$',''):gsub('%-win32%-shipping$','')
+                :gsub('%-shipping$',''):gsub('[_%-]dx1[12]$',''):gsub('[_%-]vulkan$','')
+        until previous==trimmed
     end
-    if trimmed~='' and #trimmed<=120 and safe_folder(trimmed) then return trimmed,raw end
-    if raw~='' and #raw<=120 and safe_folder(raw) then return raw,raw end
-    return nil
+    if #trimmed<=120 and safe_folder(trimmed) then return trimmed end
+    if #raw<=120 and safe_folder(raw) then return raw end
 end
-local function find_existing_folder(clean_stem,raw_stem)
+-- Compare both the title and the executable in one pass. Treat a legacy
+-- game-Win64-Shipping directory like game.exe, in either direction.
+local function find_existing_folder(stem,title)
     if not rr.local_path(destination_base_dir) or not directory(destination_base_dir) then return nil end
-    local clean_key,raw_key=folder_match_key(clean_stem),folder_match_key(raw_stem)
-    if clean_key=='' then return nil end
+    local stem_key,title_key=folder_match_key(stem),folder_match_key(title)
     local fd=ffi.new('RR_WIN32_FIND_DATAW')
     local handle=kernel32.FindFirstFileW(to_wide(join(destination_base_dir,'*')),fd)
     if handle==nil or handle==ffi.cast('HANDLE',-1) then return nil end
-    local clean_hits,raw_hits={},{}
+    local match
     local unclass=default_folder:lower()
     repeat
-        local name=from_wide(fd.cFileName)
-        if name~='.' and name~='..' and bit.band(tonumber(fd.dwFileAttributes),16)~=0
-            and safe_folder(name) and name:lower()~=unclass then
-            local k=folder_match_key(name)
-            if k==clean_key then table.insert(clean_hits,name)
-            elseif raw_key~=clean_key and k==raw_key then table.insert(raw_hits,name) end
+        if bit.band(fd.dwFileAttributes,0x410)==16 then
+            local name=from_wide(fd.cFileName)
+            local lower=name:lower()
+            local k=lower~=unclass and folder_match_key(clean_stem(lower))
+            if k and k~='' and (k==stem_key or k==title_key) then
+                if match then match=nil; break end
+                match=name
+            end
         end
     until kernel32.FindNextFileW(handle,fd)==0
     kernel32.FindClose(handle)
-    if #clean_hits==1 then return clean_hits[1] end
-    if #clean_hits==0 and #raw_hits==1 then return raw_hits[1] end
-    return nil
+    return match
+end
+-- Check each directory below the chosen root before following it. A missing
+-- component is fine only when preparing a destination that can be created.
+local function local_dir(dir,base,allow_missing)
+    if not rr.local_path(dir) then return false end
+    local current=base or dir:sub(1,3)
+    for part in dir:sub(#current+1):gmatch('[^\\]+') do
+        current=join(current,part)
+        local attrs=kernel32.GetFileAttributesW(to_wide(current))
+        if allow_missing and attrs==4294967295 then
+            local code=kernel32.GetLastError()
+            return code==2 or code==3
+        end
+        if bit.band(attrs,0x410)~=16 then return false end
+    end
+    return true
 end
 local function prune_empty_dirs(old_src,item)
     if not old_src or old_src=='' then return end
@@ -275,6 +315,7 @@ local function prune_empty_dirs(old_src,item)
     local unclass_dir=norm(join(base,default_folder))
     local base_prefix=base:lower()..(base:sub(-1)=='\\' and '' or '\\')
     local dir=norm(old_src):match('^(.*)\\[^\\]+$')
+    if not dir or key(dir):sub(1,#base_prefix)~=base_prefix or not local_dir(dir,base) then return end
     for _=1,7 do
         if not dir or dir=='' then break end
         local dkey=key(dir)
@@ -299,7 +340,7 @@ rr.titles={
 -- never traverses a library or parses manifests. A refresh replaces the old
 -- map only when complete, and the short-lived timer closes on unload.
 do
-    local index,scan={},nil
+    local index,scan
     local INVALID=ffi.cast('HANDLE',-1)
     rr.library_count,rr.library_busy=0,false
 
@@ -313,17 +354,6 @@ do
         return join(os.getenv('ProgramFiles(x86)') or 'C:\\Program Files (x86)','Steam')
     end
 
-    -- Only open ordinary files under local, non-redirected directories.
-    local function local_dir(dir)
-        if not rr.local_path(dir) then return false end
-        local current=dir:sub(1,3)
-        for part in dir:sub(4):gmatch('[^\\]+') do
-            current=join(current,part)
-            local attrs=kernel32.GetFileAttributesW(to_wide(current))
-            if bit.band(attrs,0x410)~=16 then return false end
-        end
-        return true
-    end
     local function read_manifest(path)
         local file=kernel32.CreateFileW(to_wide(path),0x80000000,7,nil,3,0x00200000,nil)
         if file==nil or file==INVALID then return end
@@ -417,14 +447,14 @@ do
     end
     local function step()
         local start=obs.os_gettime_ns()
-        for _=1,8 do
+        for _=1,4 do
             if not scan then break end
             if not pcall(advance) then
                 rr.stop_libraries()
                 note(tr('Library refresh interrupted','Se interrumpió la lectura de bibliotecas'))
                 break
             end
-            if obs.os_gettime_ns()-start>=3000000 then break end
+            if obs.os_gettime_ns()-start>=1500000 then break end
         end
     end
     function rr.stop_libraries()
@@ -433,13 +463,17 @@ do
     end
     function rr.refresh_libraries(steam,epic)
         rr.stop_libraries()
-        if not rr.manifests then index,rr.library_count={},0; return end
+        if not rr.manifests then index,rr.library_count=nil,0; return end
+        index=index or {}
         scan={steam=steam,epic=epic,next=1,count=0,files=0,fd=ffi.new('RR_WIN32_FIND_DATAW'),index={}}
         rr.library_busy=true
         obs.timer_add(step,40)
     end
+    function rr.ensure_libraries()
+        if not index and rr.manifests then rr.refresh_libraries() end
+    end
     function rr.library_title(path)
-        if not rr.manifests or not path or not valid_base(norm(path)) then return end
+        if not index or not rr.manifests or not path or not valid_base(norm(path)) then return end
         local dir=key(rr.parent(path))
         while #dir>3 do
             local game=index[dir]
@@ -497,12 +531,13 @@ function rr.product(path,stem,alias)
     end
 end
 function rr.title(exe,stem,path)
+    local alias=rr.titles[exe]
+    if alias and not path then return alias end
     if not path then
         local fg,active=foreground()
         if fg==exe then path=active end
         if not path and rr.manifests and rr.library_count>0 then path=unique_game_path(exe) end
     end
-    local alias=rr.titles[exe]
     if path and executable(path,true)==exe then
         local title,store=rr.library_title(path)
         if title then rr.library_name=store; return title end
@@ -520,7 +555,7 @@ function rr.display_candidate(exe,path,full)
         'steam','launcher','webhelper','vlc','mpv','browser','applicationframehost','gamebar','xbox','spotify'}) do
         if exe:find(name,1,true) then return false end
     end
-    if rr.titles[exe] or rr.library_title(p) then return true end
+    if game_rules[exe] or rr.titles[exe] or rr.library_title(p) then return true end
     for _,dir in ipairs({'\\steamapps\\common\\','\\epic games\\','\\xboxgames\\','\\riot games\\','\\gog galaxy\\games\\'}) do
         if p:find(dir,1,true) then return true end
     end
@@ -530,12 +565,11 @@ local function classify(exe,reason,can_learn,path)
     if rr.exclusions and rr.exclusions[exe] then return '',nil,'Excluded application' end
     local folder=game_rules[exe]
     if folder then return exe,folder,reason,learned[exe]==folder and 'auto' or nil end
-    local clean_stem,raw_stem=clean_game_stem(exe)
-    if can_learn and auto_create_game_folders and clean_stem and not exe:find('=') then
-        local existing=find_existing_folder(clean_stem,raw_stem)
+    local stem=can_learn and auto_create_game_folders and clean_stem(exe:sub(1,-5))
+    if stem and not exe:find('=') then
+        local title=rr.title(exe,stem,path)
+        local existing=find_existing_folder(stem,title)
         if existing then return exe,existing,reason..' (matched existing folder)','auto' end
-        local title=rr.title(exe,clean_stem,path)
-        if title~=clean_stem then title=find_existing_folder(title,title) or title end
         return exe,title,reason,'auto'
     end
     return exe,nil,'Unregistered game: '..exe
@@ -543,16 +577,27 @@ end
 rr.source_name,rr.library_name='',''
 local function detect()
     rr.source_name,rr.library_name='',''
-    local live,configured,recent,unidentified,other_window,displays,sources,paths=capture_targets()
+    local live,configured,recent,unidentified,other_window,displays,sources,paths,excluded_live,excluded_target=capture_targets()
     local exe,kind=next(live)
     if unidentified or (exe and next(live,exe)) then return '',nil,'Ambiguous or unidentified live capture' end
     if exe then
         rr.source_name=sources[exe] or ''
         return classify(exe,'Captured by '..kind,kind=='Game Capture',paths[exe])
     end
-
+    -- Only a verified, full-screen game on a visible captured monitor can
+    -- outrank an ignored live capture or an idle Game Capture target.
+    if excluded_live and not (rr.display and displays) then return '',nil,'Excluded application' end
     local fg,path,full,monitor=foreground()
     local excluded=fg and rr.exclusions and rr.exclusions[fg]
+    local display
+    if displays and fg and not excluded and (rr.display or game_rules[fg]) then
+        display=matching_display(displays,monitor)
+        if display and rr.display_candidate(fg,path,full) then
+            rr.source_name=display
+            return classify(fg,'Display Capture (experimental)',true,path)
+        end
+    end
+    if excluded_live then return '',nil,'Excluded application' end
     local target=next(configured)
     if target and next(configured,target) then return '',nil,'Multiple configured Game Capture targets' end
     retain_running(recent)
@@ -570,19 +615,15 @@ local function detect()
         rr.source_name=other_window
         return '',nil,'Window Capture is capturing an unregistered window'
     end
-    if excluded then return '',nil,'Excluded application' end
+    if excluded or (excluded_target and not displays) then return '',nil,'Excluded application' end
     if displays and fg and (rr.display or game_rules[fg]) then
-        local source=matching_display(displays,monitor)
-        if not source then return '',nil,'Wrong or unavailable display' end
-        rr.source_name=source
+        if not display then return '',nil,'Wrong or unavailable display' end
+        rr.source_name=display
     end
-    if fg and game_rules[fg] then return classify(fg,'Recognized foreground window',false) end
     if displays and rr.display and fg then
         if not full then return '',nil,'Not a full-screen game' end
-        if rr.display_candidate(fg,path,full) then
-            return classify(fg,'Display Capture (experimental)',true,path)
-        end
         return '',nil,'Unregistered display application'
     end
+    if fg and game_rules[fg] then return classify(fg,'Recognized foreground window',false) end
     return fg or '',nil,'No capture target or recognized foreground game'
 end

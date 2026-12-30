@@ -20,7 +20,7 @@ void* obs_data_create_from_json_file_safe(const char*,const char*);
 local lib=ffi.load(assert(os.getenv('OBS_BIN'))..'/obs.dll')
 local fields={'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source'}
+    'layout','category','session','capture_date','origin_source','base'}
 local function save(d,path)
  local native=lib.obs_data_create()
  if d.format then
@@ -29,8 +29,9 @@ local function save(d,path)
   lib.obs_data_release(native);return ok
  end
  lib.obs_data_set_int(native,'version',d.version)
- lib.obs_data_set_string(native,'history',d.history)
+ if d.history then lib.obs_data_set_string(native,'history',d.history) end
  if d.compacted_intent then lib.obs_data_set_string(native,'compacted_intent',d.compacted_intent) end
+ for _,k in ipairs({'snapshot_tag','append_to'}) do if d[k] then lib.obs_data_set_string(native,k,d[k]) end end
  if d.base_id then lib.obs_data_set_string(native,'base_id',d.base_id) end
  local arr=lib.obs_data_array_create()
  for _,row in ipairs(d.queue) do
@@ -43,11 +44,13 @@ local function save(d,path)
 end
 local function load(path)
  local n=lib.obs_data_create_from_json_file_safe(path,'bak');if n==nil then return nil end
- local d={version=tonumber(lib.obs_data_get_int(n,'version')),history=ffi.string(lib.obs_data_get_string(n,'history')),queue={}}
+ local d={version=tonumber(lib.obs_data_get_int(n,'version')),history=ffi.string(lib.obs_data_get_string(n,'history'))}
  d.compacted_intent=ffi.string(lib.obs_data_get_string(n,'compacted_intent'))
+ for _,k in ipairs({'snapshot_tag','append_to'}) do d[k]=ffi.string(lib.obs_data_get_string(n,k)) end
  d.base_id=ffi.string(lib.obs_data_get_string(n,'base_id'))
  local arr=lib.obs_data_get_array(n,'queue')
  if arr~=nil then
+  d.queue={}
   for i=0,tonumber(lib.obs_data_array_count(arr))-1 do
    local row=lib.obs_data_array_item(arr,i);local t={}
    for _,f in ipairs(fields) do t[f]=ffi.string(lib.obs_data_get_string(row,f)) end

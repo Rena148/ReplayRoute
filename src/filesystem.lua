@@ -1,5 +1,9 @@
 local function norm(p)
-    p=(p or ''):gsub('/', '\\')
+    -- The active queue already contains normal Win32 paths. Avoid rebuilding
+    -- every path with three pattern substitutions during each lookup.
+    if not p or p=='' then return '' end
+    if not p:find('/',1,true) and not p:find('\\\\',1,true) and p:sub(-1)~='\\' then return p end
+    p=p:gsub('/', '\\')
     local prefix=p:sub(1,2)=='\\\\' and '\\' or ''
     p=prefix..(p:gsub('\\+','\\'))
     if p:match('^[A-Za-z]:\\+$') then return p:sub(1,3) end
@@ -12,8 +16,12 @@ local function directory(p)
     return a ~= 4294967295 and bit.band(a,16) ~= 0
 end
 local function is_reserved_name(s)
-    local stem = (s:match('^[^.]+') or ''):upper()
+    -- Win32 ignores spaces before an extension and recognizes superscript
+    -- device numbers as well as their ASCII equivalents.
+    local stem = (s:match('^[^.]+') or ''):upper():gsub(' +$','')
+    stem=stem:gsub('¹','1'):gsub('²','2'):gsub('³','3')
     return stem == 'CON' or stem == 'PRN' or stem == 'AUX' or stem == 'NUL'
+        or stem == 'CONIN$' or stem == 'CONOUT$'
         or stem:match('^COM[1-9]$') ~= nil or stem:match('^LPT[1-9]$') ~= nil
 end
 local function safe_folder(s)
@@ -44,8 +52,11 @@ local function mkdir(p)
     return true
 end
 local function local_mount(path)
-    local mount=ffi.new('wchar_t[32768]')
-    if kernel32.GetVolumePathNameW(to_wide(path),mount,32768)==0 then return nil end
+    -- Reserve room for the whole input including a trailing slash. Avoid
+    -- allocating 64 KiB twice per file during bulk previews on ordinary paths.
+    local capacity=math.max(260,#path+2)
+    local mount=ffi.new('wchar_t[?]',capacity)
+    if kernel32.GetVolumePathNameW(to_wide(path),mount,capacity)==0 then return nil end
     if kernel32.GetDriveTypeW(mount)==4 then return nil end
     return from_wide(mount):lower()
 end
@@ -72,9 +83,13 @@ end
 function rr.update_base()
     if rr.auto then destination_base_dir=rr.output() end
 end
-function rr.base(item)
+function rr.current_base(item)
     if not rr.auto then return destination_base_dir end
     return rr.parent(item.original and item.original~='' and item.original or item.src)
+end
+-- A queued save keeps its original destination across edits and restarts.
+function rr.base(item)
+    return item.base and item.base~='' and item.base or rr.current_base(item)
 end
 function rr.local_path(path)
     if not valid_base(path) then return false end
@@ -102,7 +117,7 @@ function rr.unavailable(item,cache)
     return item.phase=='blocked' and not exists(item.src)
 end
 
-function rr.unavailable_rows()
+function rr.unavailable_rows(counts)
     local rows,drives,cache={},{},{}
     for _,item in ipairs(queue) do
         if rr.unavailable(item,cache) then
@@ -110,6 +125,11 @@ function rr.unavailable_rows()
             if rr.offline(item.src,cache) then
                 local drive=item.src:sub(1,2):upper()
                 drives[drive]=(drives[drive] or 0)+1
+            end
+        elseif counts then
+            counts[item.phase]=(counts[item.phase] or 0)+1
+            if item.phase=='blocked' and item.file_id=='?' then
+                counts.unverified=(counts.unverified or 0)+1
             end
         end
     end
@@ -126,7 +146,9 @@ function rr.gone(path)
     return err==2 and directory(rr.parent(path))
 end
 function rr.identity(path)
-    local h=kernel32.CreateFileW(to_wide(path),0,7,nil,3,0,nil)
+    -- Inspect the link itself. A rename would move a reparse point, while
+    -- opening it normally would report the identity of its target.
+    local h=kernel32.CreateFileW(to_wide(path),0,7,nil,3,0x00200000,nil) -- FILE_FLAG_OPEN_REPARSE_POINT
     if h==nil or h==ffi.cast('HANDLE',-1) then return nil end
     local f=ffi.new('RR_FILE_INFO')
     local ok=kernel32.GetFileInformationByHandle(h,f)
@@ -173,8 +195,11 @@ function rr.filename(item,folder,template)
     if #result+#ext>240 or not safe_folder(result) then return name end
     return result..ext
 end
-local function note(s)
-    rr.history_dirty=true
+local function note(s,transient)
+    -- Routine lifecycle messages join the next checkpoint. They need not
+    -- rewrite an otherwise unchanged queue whenever OBS exits.
+    if not transient then rr.history_dirty=true end
+    rr.feedback=s
     status = s
     table.insert(history, os.date('%Y-%m-%d %H:%M:%S')..' '..s)
     while #history > 80 do table.remove(history,1) end

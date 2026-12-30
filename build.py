@@ -8,10 +8,26 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '3.0.0'
+VERSION = '3.7.0'
 SCRIPT = 'obs_replay_organizer.lua'
 PARTS = ('runtime', 'filesystem', 'storage', 'detection', 'routing', 'queue',
-         'events', 'review', 'settings', 'controls', 'interface', 'main')
+         'events', 'review', 'settings', 'controls', 'paths', 'interface', 'main')
+# Keep OBS completely independent of the application, Python and media tools.
+RELEASE_FILES = (SCRIPT, 'LICENSE', 'docs/START.md')
+# Build the same offline package from a working tree or the unpacked source ZIP.
+# Local backups, screenshots and notes can share the source file extensions.
+SOURCE_FILES = RELEASE_FILES + (
+    'build.py',
+    'README.md', 'README.es.md', 'CHANGELOG.md',
+    '.github/workflows/windows.yml', 'docs/GUIDE.md', 'docs/GUIDE.es.md',
+    'docs/brand/replayroute-icon.png',
+    'tests/run_lua.py', 'tests/portable_obs.py', 'tests/native_json_adapter.lua',
+    'tests/test_build.py', 'tests/test_organizer.lua', 'tests/test_v24.lua', 'tests/test_bindings.lua',
+    'tests/test_controls_v3.lua', 'tests/test_detection_v3.lua', 'tests/test_events_v3.lua',
+    'tests/test_journal_v3.lua', 'tests/test_panel_v3.lua', 'tests/test_queue_v3.lua',
+    'tests/test_recovery_v3.lua', 'tests/test_load_v3.lua',
+    'tests/benchmark_obs.py',
+) + tuple(f'src/{name}.lua' for name in PARTS)
 
 
 def assemble():
@@ -45,14 +61,14 @@ def main():
         dist = ROOT / 'dist'
         dist.mkdir(exist_ok=True)
         (dist / SCRIPT).write_text(script, encoding='utf-8', newline='\n')
-        files = [ROOT / f for f in (SCRIPT, 'build.py', 'README.md', 'README.es.md',
-                                    'LICENSE', 'CHANGELOG.md', '.github/workflows/windows.yml')]
-        for name in ('src', 'docs', 'tests', 'library'):
-            files.extend(sorted(p for p in (ROOT / name).rglob('*') if p.suffix in
-                                {'.lua', '.md', '.png', '.py', '.pyw'}))
-        with zipfile.ZipFile(dist / f'ReplayRoute-{VERSION}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-            for path in files:
-                archive.write(path, f'ReplayRoute-{VERSION}/{path.relative_to(ROOT).as_posix()}')
+        for suffix, files in (('', RELEASE_FILES), ('-source', SOURCE_FILES)):
+            target = dist / f'ReplayRoute-{VERSION}{suffix}.zip'
+            with tempfile.TemporaryDirectory(dir=dist, prefix='rr-release-') as staging:
+                candidate = Path(staging) / target.name
+                with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    for name in files:
+                        archive.write(ROOT / name, f'{target.stem}/{name}')
+                candidate.replace(target)
     return 0
 
 

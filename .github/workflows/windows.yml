@@ -41,13 +41,48 @@ jobs:
             python tests/run_lua.py $test.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Run optional library tests
-        run: python -m unittest discover -s library -v
-      - name: Package tested script and companion
+      - name: Check release contents and rebuild from the ZIP
+        run: python -m unittest discover -s tests -p test_build.py -v
+      - name: Package standalone OBS script and separate source archive
         run: python build.py --release
       - uses: actions/upload-artifact@v4
         with:
-          name: ReplayRoute-3.0.0
-          path: |
-            dist/obs_replay_organizer.lua
-            dist/ReplayRoute-3.0.0.zip
+          name: ReplayRoute-3.7.0
+          path: dist/ReplayRoute-3.7.0.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReplayRoute-3.7.0-source
+          path: dist/ReplayRoute-3.7.0-source.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v3.7.0' && github.repository == 'Rena148/ReplayRoute'
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ReplayRoute-3.7.0*
+          path: dist
+          merge-multiple: true
+      - name: Verify the standalone script in both tested archives
+        shell: bash
+        run: |
+          for name in ReplayRoute-3.7.0 ReplayRoute-3.7.0-source; do
+            unzip -tq "dist/$name.zip"
+            unzip -p "dist/$name.zip" "$name/obs_replay_organizer.lua" | cmp - obs_replay_organizer.lua
+          done
+      - name: Publish the verified Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "ReplayRoute 3.7.0" --notes-file .github/releases/v3.7.0.md \
+            obs_replay_organizer.lua dist/ReplayRoute-3.7.0.zip dist/ReplayRoute-3.7.0-source.zip

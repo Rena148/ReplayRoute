@@ -1,6 +1,49 @@
--- A non-nil reservation table is a read-only preview. Allocate names in the
--- same order as the queue, including collisions within the proposed batch.
-local function destination(item,reserved)
+-- Keep the timer and path reservations independent of the size of the
+-- review history. Rows are still checkpointed in their original order.
+local active,by_source,indexed={},{},0
+local function index_row(item)
+    by_source[key(item.src)]=item
+    indexed=indexed+1
+    if unsettled[item.phase] then active[#active+1]=item end
+end
+function rr.reindex()
+    active,by_source,indexed={},{},0
+    for _,item in ipairs(queue) do index_row(item) end
+end
+local function remove_row(item)
+    for i=#queue,1,-1 do
+        if queue[i]==item then
+            table.remove(queue,i)
+            rr.reindex()
+            return
+        end
+    end
+end
+local function active_paths(except)
+    local paths={}
+    for _,row in ipairs(active) do
+        if row~=except then
+            paths[key(row.src)]=true
+            if present(row.dst) then paths[key(row.dst)]=true end
+        end
+    end
+    return paths
+end
+-- Retire any stale receipt at the newly verified destination. An interrupted
+-- operation may have been followed by a different recording at its source.
+local function settle(item)
+    local src,dst=key(item.src),key(item.dst)
+    local old=by_source[dst]
+    if old and old~=item and not unsettled[old.phase] then remove_row(old) end
+    for i,entry in ipairs(active) do
+        if entry==item then table.remove(active,i); break end
+    end
+    by_source[src]=nil
+    by_source[dst]=item
+    item.src=item.dst;item.dst='';item.base=''
+end
+
+local function destination(item,preview)
     local folder=item.folder~='' and item.folder or default_folder
     local base=rr.base(item)
     if not valid_base(base) or not safe_folder(folder) then return nil,tr('Invalid destination','Destino no válido') end
@@ -8,27 +51,24 @@ local function destination(item,reserved)
     if not dir then return nil,why end
     if kernel32.GetDriveTypeW(to_wide(base:sub(1,3)))==4 then return nil,tr('Network drive: choose a local destination','Unidad de red: usa una ruta local') end
     -- Never allow cross-volume copying in OBS's timer callback.
-    if item.src:sub(1,2):lower()~=dir:sub(1,2):lower() then return nil,tr('Different drive. Use OBS folder and retry','Unidad distinta. Usa la carpeta de OBS y reintenta') end
+    if item.src:sub(1,2):lower()~=dir:sub(1,2):lower() then
+        return nil,tr('Different drive. Use the OBS folder, then select Retry with current destination.',
+            'Unidad distinta. Usa la carpeta de OBS y elige Reintentar con destino actual.')
+    end
     if not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
     local name=item.name and item.name~='' and item.name or get_filename_from_path(item.src)
     if not safe_folder(name) then return nil,tr('Invalid filename','Nombre de archivo no válido') end
-    if not reserved then
+    if not preview then
         local ok,err=mkdir(dir)
         if not ok then return nil,err end
     end
     local stem,ext=name:match('^(.*)(%.[^.]*)$'); stem=stem or name; ext=ext or ''
     local source=key(item.src)
-    local stem_key=key(join(dir,name))
-    -- Identical templates are common when a batch uses only {game}.
-    -- Avoid rescanning every earlier reservation for each subsequent row.
-    if reserved then reserved.cursor=reserved.cursor or {} end
-    for n=reserved and reserved.cursor[stem_key] or 0,9999 do
-        local path=dir..'\\'..stem..(n==0 and '' or ' ('..n..')')..ext
+    local active_paths_now=active_paths(item)
+    for n=0,9999 do
+        local path=join(dir,stem..(n==0 and '' or ' ('..n..')')..ext)
         local k=key(path)
-        if (not reserved or not reserved[k]) and (k==source or not exists(path)) then
-            if reserved then reserved[k]=true;reserved.cursor[stem_key]=n+1 end
-            return path,nil,n>0
-        end
+        if k==source or (not active_paths_now[k] and not exists(path)) then return path end
     end
     return nil,tr('Too many filename collisions','Demasiados nombres repetidos')
 end
@@ -38,7 +78,6 @@ local function fail(item,message,permanent)
     item.next=os.time()+math.min(60,2^item.attempts)
     note(get_filename_from_path(item.src)..': '..message..' ['..item.phase..']')
     persist()
-    if item.phase=='blocked' then rr.notify(item,false) end
 end
 local function trim_completed(rows)
     local count=0
@@ -46,7 +85,9 @@ local function trim_completed(rows)
     if count<=100 then return end
     local keep=1
     for _,item in ipairs(rows) do
-        if item.phase=='done' and (not item.undo_from or item.undo_from=='') and count>100 then count=count-1
+        if item.phase=='done' and not present(item.undo_from) and count>100 then
+            count=count-1
+            if rows==queue then by_source[key(item.src)]=nil;indexed=indexed-1 end
         else
             rows[keep]=item
             keep=keep+1
@@ -68,14 +109,6 @@ function rr.bound_auto(rows)
         end
     end
 end
--- Keep the file identity independently of undo history. Legacy v2 rows can
--- supply a signature, or acquire their first identity on their next move.
-local function present(s) return s and s~='' end
-local function expected_id(row)
-    if present(row.file_id) then return row.file_id end
-    if present(row.signature) then return row.signature end
-end
-
 -- The operation sequence is unique across reloads, including pending groups.
 local sequence
 local function next_sequence()
@@ -172,13 +205,13 @@ function rr.undo_groups()
     return result
 end
 
--- "Last moved clip" always means the most recent move, even when it has
--- since been undone. Older operations remain explicitly selectable.
+-- Undoing a move exposes the previous receipt. Do not skip a newer
+-- receipt just because its file is missing, locked, or has changed.
 function rr.last()
     local row,last=nil,-1
     for _,r in ipairs(queue) do
-        local seq=tonumber(r.seq) or (present(r.undo_from) and 0 or -1)
-        if seq>last then row,last=r,seq end
+        local seq=tonumber(r.seq) or 0
+        if present(r.undo_from) and seq>last then row,last=r,seq end
     end
     if row and present(row.undo_from) and present(row.signature) then return row end
 end
@@ -188,13 +221,19 @@ function rr.last_available()
 end
 
 local function complete(item)
-    if key(item.src)~=key(item.dst) then
-        local actual=rr.identity(item.dst)
-        item.file_id=rr.after_rename(expected_id(item),actual) or expected_id(item) or actual
-        remember_move(item)
+    local verified=rr.after_rename(expected_id(item),rr.identity(item.dst))
+    if not verified then
+        -- Keep both paths reserved. An explicit retry can verify a delayed
+        -- destination without repeating a rename that already succeeded.
+        if key(item.src)==key(item.dst) then item.dst='' end
+        fail(item,tr('Cannot confirm the moved file. Check the destination and retry.',
+            'No se pudo verificar el archivo movido. Revisa el destino y reintenta.'),true)
+        return false
     end
-    item.batch=''
-    item.src=item.dst; item.dst=''; item.error=''; item.attempts=0
+    item.file_id=verified
+    if key(item.src)~=key(item.dst) then remember_move(item) end
+    settle(item)
+    item.batch='';item.error='';item.attempts=0
     item.phase=item.folder=='' and 'unclassified' or (item.routing=='auto' and 'auto_routed' or 'done')
     if item.routing=='auto' and not game_rules[item.exe] and settings_ref and config_error=='' then
         learned[item.exe]=item.folder
@@ -205,7 +244,15 @@ local function complete(item)
     note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason))
     if item.phase=='auto_routed' then rr.bound_auto(queue) end
     trim_completed(queue)
-    if persist() then rr.notify(item,true) end
+    return persist()
+end
+
+-- A completed rename can be followed by a new capture at the old path
+-- before the journal is replayed. An inaccessible source or a second hard
+-- link to the same file does not prove that the rename completed.
+local function left_source(src,actual,expected)
+    if actual then return not rr.after_rename(expected,actual) end
+    return rr.gone(src)
 end
 
 -- Journal the destination for every member before moving the first clip.
@@ -217,19 +264,25 @@ function rr.finish_undo(item)
         note(tr('Undo paused: drive unavailable','Deshacer en pausa: unidad no disponible'))
         return false
     end
-    if rr.identity(src)==expected then
+    local actual=rr.identity(src)
+    if actual==expected then
         local parent=rr.parent(dst)
-        if exists(dst) or not same_volume(src,parent) or not mkdir(parent)
+        if exists(dst) or active_paths(item)[key(dst)] or not same_volume(src,parent) or not mkdir(parent)
             or rr.identity(src)~=expected or kernel32.MoveFileExW(to_wide(src),to_wide(dst),0)==0 then
             note(tr('Undo paused: check the original path or file lock','Deshacer en pausa: revisa la ruta original o el bloqueo'))
             return false
         end
-    elseif not rr.gone(src) or not rr.after_rename(expected,rr.identity(dst)) then
+    elseif not left_source(src,actual,expected) then
         note(tr('Undo paused: file changed or unavailable','Deshacer en pausa: archivo modificado o no disponible'))
         return false
     end
-    expected=rr.after_rename(expected,rr.identity(dst)) or expected
-    item.src=dst;item.dst='';item.undo_from='';item.undo_batch='';item.signature=''
+    expected=rr.after_rename(expected,rr.identity(dst))
+    if not expected then
+        note(tr('Undo paused: check the restored file and retry','Deshacer en pausa: revisa el archivo restaurado y reintenta'))
+        return false
+    end
+    settle(item)
+    item.undo_from='';item.undo_batch='';item.signature=''
     item.file_id=expected;item.next=0
     item.phase='undone';item.routing='';item.error='';item.name=''
     local seq,id,path,rest=(item.undo_stack or ''):match('^(%d+)|(%d+)|([^\n]+)\n(.*)$')
@@ -242,8 +295,9 @@ function rr.finish_undo(item)
 end
 
 function rr.resume_undo()
+    rr.reindex()
     local first
-    for _,row in ipairs(queue) do
+    for _,row in ipairs(active) do
         if row.phase=='undoing' then row.next=0;first=first or row end
     end
     if first and storage_ok then rr.finish_undo(first) end
@@ -251,7 +305,7 @@ end
 
 local function begin_undo(rows)
     if not loaded or not storage_ok or #rows==0 then return false end
-    local reserved,phases={},{}
+    local reserved,phases=active_paths(),{}
     for _,item in ipairs(rows) do
         local path=item.undo_from
         if not can_undo(item) or not rr.local_path(item.src) or rr.identity(item.src)~=item.signature
@@ -270,6 +324,7 @@ local function begin_undo(rows)
         for _,row in ipairs(rows) do row.phase=phases[row];row.dst='' end
         return false
     end
+    rr.reindex()
     local done=rr.finish_undo(rows[1])
     if #rows>1 then schedule() end
     return done
@@ -281,10 +336,14 @@ function rr.undo_batch(id)
     note(tr('Choose an available operation','Elige una operación disponible'))
     return false
 end
-function rr.undo()
+function rr.undo(seq,src)
     if not loaded or not storage_ok then return end
     local item=rr.last()
     if not item then note(tr('No move to undo','Sin movimientos para deshacer'));return end
+    if seq and (tostring(item.seq or '0')~=tostring(seq) or item.src~=src) then
+        note(tr('Last move changed. Review it before undoing.','Cambió el último movimiento. Revísalo antes de deshacer.'))
+        return false
+    end
     if item.phase=='undoing' then return rr.finish_undo(item) end
     return begin_undo({item})
 end
@@ -298,7 +357,7 @@ local function queued(item)
 end
 local function queue_state(now)
     local waiting=false
-    for _,item in ipairs(queue) do
+    for _,item in ipairs(active) do
         if queued(item) then
             if item.next<=now then return true,true end
             waiting=true
@@ -329,16 +388,24 @@ local function move_one(item)
         return fail(item,tr('Drive unavailable: ','Unidad no disponible: ')..src:sub(1,2),true)
     end
     local actual=rr.identity(src)
-    if item.phase=='moving' and not exists(src) then
-        if rr.gone(src) and present(item.dst) and rr.local_path(item.dst) then
-            local moved=rr.identity(item.dst)
-            if moved and (not expected or rr.after_rename(expected,moved)) then
-                complete(item)
-                prune_empty_dirs(src,item)
-                return
-            end
+    if expected=='?' then
+        return fail(item,tr('Original identity unavailable. Confirm this file in Fix and undo.',
+            'No se pudo identificar el original. Confirma este archivo en Corregir y deshacer.'),true)
+    end
+    if item.phase=='moving' then
+        if not present(item.dst) or not rr.local_path(item.dst) then
+            return fail(item,tr('Destination unavailable','Destino no disponible'),true)
         end
-        return fail(item,tr('Source missing. Inspect before retrying.','Origen no disponible. Revisa el archivo antes de reintentar.'),true)
+        if expected and rr.after_rename(expected,rr.identity(item.dst)) then
+            if not left_source(src,actual,expected) then return changed_source(item) end
+            if complete(item) and not actual then prune_empty_dirs(src,item) end
+            return
+        end
+        -- A legacy job without an identity can only resume before rename.
+        if not expected and not rr.gone(item.dst) then return changed_source(item) end
+        if not exists(src) then
+            return fail(item,tr('Source missing. Inspect before retrying.','Origen no disponible. Revisa el archivo antes de reintentar.'),true)
+        end
     end
     if not exists(src) then
         return fail(item,tr('Source unavailable. Check the drive and permissions','Origen no disponible. Revisa la unidad y los permisos'),true)
@@ -357,10 +424,14 @@ local function move_one(item)
     if not rr.persist_intent(item) then return end -- durable intent before rename
     -- Re-check after writing the journal. Never replace a destination,
     -- and never perform a cross-volume copy in OBS's callback.
-    if rr.identity(src)~=actual then item.dst='';return changed_source(item) end
+    local checked=rr.identity(src)
+    if not checked then
+        item.dst=''
+        return fail(item,tr('Cannot verify file identity','No se puede verificar la identidad del archivo'),false)
+    end
+    if checked~=actual then item.dst='';return changed_source(item) end
     if kernel32.MoveFileExW(to_wide(src),to_wide(dst),0)~=0 then
-        complete(item)
-        prune_empty_dirs(src,item)
+        if complete(item) then prune_empty_dirs(src,item) end
     else
         local code=tonumber(kernel32.GetLastError())
         item.dst=''
@@ -371,7 +442,7 @@ end
 process_queue=function()
     if not storage_ok or config_error~='' then stop_queue_timer(); return false end
     local now=os.time()
-    for _,item in ipairs(queue) do
+    for _,item in ipairs(active) do
         if queued(item) and item.next<=now then
             if item.phase=='undoing' then rr.finish_undo(item)
             else move_one(item) end
@@ -389,58 +460,67 @@ end
 
 local function enqueue(path)
     path=norm(path)
+    if indexed~=#queue then rr.reindex() end
     local incoming=rr.local_path(path) and rr.identity(path) or nil
     local k=key(path)
-    for i,item in ipairs(queue) do
-        if key(item.src)==k then
-            -- Suppress duplicate OBS events for this exact file. A new replay
-            -- with the same name must be detected and queued from scratch.
-            local old=expected_id(item)
-            if not incoming or incoming==old or item.phase=='undoing' then return end
-            if item.phase=='moving' or present(item.dst) then
-                -- A crash can leave a completed rename journalled as moving.
-                -- Reconcile it only if the destination holds the old clip.
-                if not old or not present(item.dst) or not rr.local_path(item.dst) or not rr.after_rename(old,rr.identity(item.dst)) then
-                    note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
-                    return
-                end
-                complete(item)
-            else
-                table.remove(queue,i)
-            end
-            note(tr('New recording at previous path: ','Grabación nueva en la ruta anterior: ')..path)
-            break
+    for _,row in ipairs(active) do
+        if present(row.dst) and key(row.dst)==k then
+            note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
+            return
         end
-        if key(item.original)==k and not exists(path) then return end
+    end
+    local previous=by_source[k]
+    if previous then
+        -- A new recording can reuse a filename. A missing original identity
+        -- cannot prove this is a new file, even on a duplicate OBS event.
+        local old=expected_id(previous)
+        if not incoming or incoming==old or old=='?' or previous.phase=='undoing' then return end
+        if previous.phase=='moving' or present(previous.dst) then
+            if not old or not left_source(path,incoming,old) or not present(previous.dst)
+                or not rr.local_path(previous.dst) or not rr.after_rename(old,rr.identity(previous.dst)) then
+                note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
+                return
+            end
+            if not complete(previous) then return end
+        else
+            remove_row(previous)
+        end
+        note(tr('New recording at previous path: ','Grabación nueva en la ruta anterior: ')..path)
+    elseif not incoming and not exists(path) then
+        for _,row in ipairs(queue) do if key(row.original)==k then return end end
     end
     rr.last_dir=rr.parent(path)
     if rr.auto then destination_base_dir=rr.last_dir end
-    rr.probe=''
+    rr.clear_probe()
     local exe,folder,why,routing=detect()
     rr.serial=rr.serial+1
     if settings_ref then obs.obs_data_set_int(settings_ref,'rr_serial',rr.serial) end
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial)
     local item={src=path,original=path,dst='',exe=exe,folder=folder or '',reason=why,file_id=incoming or '?',
         phase='pending',error='',attempts=0,next=0,month=stamp:sub(1,7),routing=routing or '',stamp=stamp}
+    item.base=config_error=='' and rr.current_base(item) or ''
     rr.prepare_clip(item)
     if rr.template~='' and rr.valid_template(rr.template) then
         item.name_template=rr.template
         item.name=rr.filename(item,folder or default_folder,item.name_template)
     end
     table.insert(queue,item)
+    index_row(item)
     note(tr('Queued: ','En cola: ')..path..' | '..rr.translate(why)..' | '..exe)
-    if persist() then schedule() end
+    local ok
+    if previous then ok=persist() else ok=rr.persist_new(item) end
+    if ok then schedule() end
 end
 local function prune_missing_clips()
     if not loaded or not storage_ok then return false end
     rr.update_base()
     local base=norm(destination_base_dir)
-    -- Only prune already-delivered/reclassifiable entries when Base folder is mounted, so disconnected drives do not drop history.
+    -- Never forget an undo target just because its file disappeared.
     if not rr.local_path(base) or not directory(base) then return false end
     local write_idx,changed=1,false
     for i=1,#queue do
         local item=queue[i]
-        if (item.phase=='unclassified' or item.phase=='auto_routed' or item.phase=='review' or item.phase=='undone') and item.src and item.src~='' and rr.gone(item.src) then
+        if not present(item.undo_from) and (item.phase=='unclassified' or item.phase=='auto_routed' or item.phase=='review' or item.phase=='undone') and present(item.src) and rr.gone(item.src) then
             changed=true
         else
             if write_idx~=i then queue[write_idx]=item end
@@ -449,21 +529,13 @@ local function prune_missing_clips()
     end
     for i=#queue,write_idx,-1 do queue[i]=nil end
     if not changed then return false end
+    rr.reindex()
     return persist()
 end
--- Use the template in effect at capture time. A later preference change
--- must not rewrite a clip's original date, sequence, or extension.
-local function reclassify(item,folder,batch)
-    if rr.rename_on_change and present(item.name_template) and item.name_template:find('{game}',1,true) then
-        item.name=rr.filename(item,folder,item.name_template)
-    elseif item.phase~='pending' and item.phase~='blocked' then
-        item.name=get_filename_from_path(item.src)
-    end
-    item.folder=folder;item.routing='';item.phase='pending'
-    item.attempts=0;item.next=0;item.skip_rule='';item.batch=batch or ''
-end
-
+-- A correction affects only the chosen clip. Preserve the original
+-- capture's name format, timestamp, counter, and extension.
 function rr.assign(item,folder)
+    if not loaded or not storage_ok or config_error~='' or not safe_folder(folder) then return false end
     if present(item.dst) then
         note(tr('Resolve the interrupted move first','Resuelve el movimiento interrumpido primero'))
         return false
@@ -476,105 +548,61 @@ function rr.assign(item,folder)
         return false
     end
     item.file_id=actual
-    reclassify(item,folder)
+    if rr.rename_on_change~=false and present(item.name_template) and item.name_template:find('{game}',1,true) then
+        item.name=rr.filename(item,folder,item.name_template)
+    elseif item.phase~='pending' and item.phase~='blocked' then
+        item.name=get_filename_from_path(item.src)
+    end
+    item.base=rr.current_base(item)
+    item.folder=folder;item.routing='';item.phase='pending'
+    item.attempts=0;item.next=0;item.batch='';item.error=''
     item.reason=tr('Manual assignment','Asignación manual')
+    rr.reindex()
     return true
 end
 
-local function rule_target(item,rules)
-    local folder=rules[item.exe]
-    if not folder or folder==item.folder or folder==item.skip_rule or present(item.dst) then return end
-    if item.phase=='unclassified' or item.phase=='auto_routed'
-        or ((item.phase=='pending' or item.phase=='blocked') and (item.folder=='' or item.routing=='auto')) then
-        return folder
+-- A retry never learns, changes a destination, or silently adopts an
+-- unverified recording. These two actions require an explicit selection.
+local function retry_one(item)
+    item.phase=present(item.dst) and 'moving' or 'pending'
+    item.attempts=0;item.next=0;item.error=''
+end
+local function selectable_block(item)
+    return loaded and storage_ok and config_error=='' and item and item.phase=='blocked'
+        and not present(item.dst) and by_source[key(item.src)]==item
+end
+function rr.confirm_file(item,id)
+    if not selectable_block(item) or item.file_id~='?' or not present(id)
+        or not rr.local_path(item.src) or rr.identity(item.src)~=id then
+        note(tr('File changed or unavailable. Review again.','El archivo cambió o no está disponible. Revísalo de nuevo.'))
+        return false
     end
+    item.file_id=id
+    retry_one(item)
+    if not persist() then return false end
+    schedule()
+    return true
 end
-
-local function preview_rule(item,folder,reserved)
-    if not rr.local_path(norm(item.src)) then return end
-    local identity=rr.identity(item.src)
-    local expected=expected_id(item)
-    if not identity or (expected and expected~=identity) then return end
-    local preview={}
-    for k,v in pairs(item) do preview[k]=v end
-    reclassify(preview,folder)
-    return identity,destination(preview,reserved)
+function rr.redirect(item)
+    if not selectable_block(item) or item.file_id=='?' then return false end
+    local base=rr.current_base(item)
+    if not valid_base(base) or key(base)==key(rr.base(item)) then return false end
+    item.base=base
+    retry_one(item)
+    if not persist() then return false end
+    schedule()
+    return true
 end
-
-function rr.preview_rules(rules)
-    local plan={count=0,unavailable=0,conflicts=0,examples={},targets={}}
-    local reserved,details={},{}
-    for _,item in ipairs(queue) do
-        local folder=rule_target(item,rules)
-        if folder then
-            local identity,dst,why,collision=preview_rule(item,folder,reserved)
-            details[#details+1]=table.concat({item.src,identity or '',dst or '',why or ''},'|')
-            if dst then plan.targets[item]={identity=identity,folder=folder} end
-            if not dst then
-                plan.unavailable=plan.unavailable+1
-            elseif key(dst)~=key(item.src) then
-                plan.count=plan.count+1
-                if collision then plan.conflicts=plan.conflicts+1 end
-                if #plan.examples<3 then
-                    plan.examples[#plan.examples+1]=get_filename_from_path(item.src)..' → '..dst
-                end
-            end
-        end
-    end
-    plan.text=string.format(tr('%d to move · %d unavailable · %d name conflicts',
-        '%d para mover · %d no disponibles · %d conflictos de nombre'),
-        plan.count,plan.unavailable,plan.conflicts)
-    for _,line in ipairs(plan.examples) do plan.text=plan.text..'\n'..line end
-    plan.key=table.concat(details,'\n')
-    return plan
-end
-
--- "Future clips only" is a per-rule exception. Preserve existing tracking,
--- including offline rows, across restarts and later edits to unrelated games.
-function rr.freeze_rules(rules)
-    if not loaded or not storage_ok then return false end
-    local changes={}
-    for _,item in ipairs(queue) do
-        local folder=rule_target(item,rules)
-        if folder then
-            changes[item]=item.skip_rule or ''
-            item.skip_rule=folder
-        end
-    end
-    if not next(changes) or persist() then return true end
-    for item,previous in pairs(changes) do item.skip_rule=previous end
-    return false
-end
-
-local function retry(blocked_only,rules_only,plan)
+local function retry()
     if not loaded or config_error~='' then return end
     if not storage_ok and not persist() then return end
-    prune_missing_clips()
-    if not storage_ok then return end
-    local batch,reserved=nil,{}
-    for _,item in ipairs(queue) do
-        local folder=not blocked_only and rule_target(item,game_rules)
-        -- Use exactly the rows checked on the confirmation click. The timer
-        -- checks identity and collision-safe destination again before moving.
-        local identity
-        if folder and plan then
-            local target=plan.targets[item]
-            if target and target.folder==folder then identity=target.identity end
-        elseif folder then
-            local actual,dst=preview_rule(item,folder,reserved)
-            if dst then identity=actual end
-        end
-        if identity then
-            batch=batch or next_sequence()
-            item.file_id=identity
-            reclassify(item,folder,batch)
-        elseif not rules_only then
-            if item.phase=='undoing' then item.next=0
-            elseif item.phase=='blocked' and not rr.unavailable(item) then
-                item.phase=present(item.dst) and 'moving' or 'pending'
-                item.attempts=0;item.next=0
-            end
+    if indexed~=#queue then rr.reindex() end
+    local changed=false
+    for _,item in ipairs(active) do
+        if item.phase=='undoing' then item.next=0;changed=true
+        elseif item.phase=='blocked' and item.file_id~='?' and not rr.unavailable(item) then
+            retry_one(item);changed=true
         end
     end
-    if persist() then schedule() end
+    if not changed or persist() then schedule() end
 end

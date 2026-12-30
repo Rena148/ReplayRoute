@@ -37,6 +37,18 @@ return function(h)
         h.scene.items={h.capture(exe)}
     end
 
+    for _,name in ipairs({'NUL .mkv','con .mp4','COM¹.txt','LPT²','COM³'}) do
+        assert(not t.safe_folder(name) and not t.valid_base('C:\\Clips\\'..name),name)
+    end
+    -- Older Windows hosts may lack symlink privileges.
+    ffi.cdef[[unsigned char CreateSymbolicLinkW(LPCWSTR,LPCWSTR,DWORD);]]
+    local target=h.write('target.mkv','target')
+    local link=h.root..'/alias.mkv'
+    if k.CreateSymbolicLinkW(wide(link),wide(target),0)~=0 then
+        assert(t.rr.identity(target) and not t.rr.identity(link),'followed a file symlink')
+        assert(os.remove(link) and h.read(target)=='target')
+    end
+
     -- A blocked replay was replaced at the original path. First retry the
     -- old job without a save event, then deliver the actual new save event.
     local first='first.exe = First\nsecond.exe = Second'
@@ -66,6 +78,21 @@ return function(h)
     assert(h.read(h.root..'/dest/Second/locked.mp4')=='new recording')
     assert(h.read(h.root..'/old.mp4')=='old recording')
 
+    -- Reusing a deleted destination must replace its stale receipt. Keeping
+    -- both paths used to discard the valid row on the next OBS reload.
+    local stale=save('reuse.mkv','first capture')
+    assert(os.remove(stale.src))
+    local replacement=save('reuse.mkv','second capture')
+    assert(replacement.src==stale.src and h.read(replacement.src)=='second capture')
+    for _,entry in ipairs(t.queue) do assert(entry~=stale,'duplicate persisted path') end
+    -- Also recover a snapshot created by a version that kept both rows.
+    table.insert(t.queue,1,stale)
+    assert(t.persist())
+    reload()
+    assert(t.rr.last_available() and t.rr.last_available().file_id==replacement.file_id,
+        'stale receipt hid the new file')
+    assert(t.rr.undo() and h.read(h.root..'/reuse.mkv')=='second capture')
+
     -- Reject source substitution between enqueue and the first timer tick.
     local pending=h.write('waiting.mp4','A')
     t.enqueue(pending)
@@ -89,6 +116,70 @@ return function(h)
     assert(h.read(h.root..'/dest/First/interrupted.mkv')=='first replay')
     assert(next_job.folder=='Second' and h.read(next_job.src)=='second replay')
 
+    -- A completed rename can also be followed by a replacement before
+    -- startup, without an OBS event. Reconcile only the verified file.
+    t.enqueue(h.write('restored.mkv','original capture'))
+    local restored=newest()
+    restored.phase='moving';restored.dst=assert(t.destination(restored))
+    assert(t.persist() and os.rename(restored.src,restored.dst))
+    h.write('restored.mkv','replacement')
+    reload();h.tick()
+    assert(newest().phase=='done' and newest().src==restored.dst)
+    assert(h.read(restored.src)=='replacement' and h.read(restored.dst)=='original capture')
+    assert(os.remove(restored.src))
+    newest().phase='undoing';newest().dst=restored.src
+    assert(t.persist() and os.rename(restored.dst,restored.src))
+    h.write('dest/Second/restored.mkv','another replacement')
+    reload()
+    assert(newest().phase=='undone' and newest().src==restored.src)
+    assert(h.read(restored.src)=='original capture' and h.read(restored.dst)=='another replacement')
+
+    -- Both ends of an interrupted operation can be links to one file.
+    -- Do not infer success, or move either link to a suffixed destination.
+    ffi.cdef[[BOOL CreateHardLinkW(LPCWSTR,LPCWSTR,void*);]]
+    t.enqueue(h.write('linked.mkv','shared'))
+    local linked=newest()
+    local src,dst=linked.src,assert(t.destination(linked))
+    linked.phase='moving';linked.dst=dst
+    assert(t.persist() and k.CreateHardLinkW(wide(dst),wide(src),nil)~=0)
+    reload();h.tick()
+    assert(newest().phase=='blocked' and newest().dst==dst)
+    assert(h.read(src)=='shared' and h.read(dst)=='shared')
+    assert(os.remove(dst))
+    t.retry(true);h.tick()
+    assert(newest().phase=='done' and newest().src==dst and not exists(src))
+    newest().phase='undoing';newest().dst=src
+    assert(t.persist() and k.CreateHardLinkW(wide(src),wide(dst),nil)~=0)
+    reload()
+    assert(newest().phase=='undoing' and newest().src==dst and newest().next==-1)
+    assert(h.read(src)=='shared' and h.read(dst)=='shared')
+    assert(os.remove(src))
+    t.retry(true);h.tick()
+    assert(newest().phase=='undone' and h.read(src)=='shared' and not exists(dst))
+
+    -- An interrupted legacy job without an identity cannot adopt an
+    -- unrelated file merely because it occupies the intended destination.
+    local legacy=h.write('unknown.mkv','old')
+    t.enqueue(legacy)
+    local orphan=newest()
+    orphan.phase='moving';orphan.dst=assert(t.destination(orphan))
+    orphan.file_id='';orphan.signature=''
+    assert(t.persist() and os.remove(legacy))
+    local unrelated=assert(io.open(orphan.dst,'wb'))
+    unrelated:write('unrelated');unrelated:close()
+    t.enqueue(h.write('uncertain.mkv','another old capture'))
+    local uncertain=newest()
+    uncertain.phase='moving';uncertain.dst=assert(t.destination(uncertain))
+    uncertain.file_id='';uncertain.signature=''
+    assert(t.persist() and os.rename(uncertain.src,uncertain.dst))
+    h.write('uncertain.mkv','replacement')
+    reload();h.tick()
+    local blocked=t.queue[#t.queue-1]
+    assert(blocked.phase=='blocked' and blocked.dst==orphan.dst and t.rr.last_available()~=blocked)
+    assert(h.read(orphan.dst)=='unrelated' and not h.read(legacy))
+    assert(newest().phase=='blocked' and newest().dst==uncertain.dst)
+    assert(h.read(uncertain.src)=='replacement' and h.read(uncertain.dst)=='another old capture')
+
     -- Changing the global template must not change an existing capture's
     -- timestamp, counter, extension or original name on manual correction.
     h.scene.items={h.capture('first.exe'),h.capture('second.exe')}
@@ -101,9 +192,9 @@ return function(h)
     configure(first,'{game}')
     reload()
     assert(newest().name_template==template)
-    s.show_options=true;script_update(s)
+    s.rr_section='clips';script_update(s)
     local props=script_properties()
-    s.selected_clip=newest().src;s.manual_folder='Rocket League'
+    s.selected_clip=newest().src;s.rr_clip_folder='Rocket League'
     props.classify_clip(props)
     h.tick()
     assert(newest().src==t.norm(h.root..'/dest/Rocket League/'..corrected))
@@ -124,44 +215,27 @@ return function(h)
     assert(kept.src==t.norm(h.root..'/dest/Keep/Unclassified.mkv'))
     s.rr_rename=true;script_update(s)
 
-    -- Previews are read-only. A simulated collision between two incoming
-    -- names must be counted even if the destination folder does not exist.
+    -- A v3.6 batch already queued on upgrade retains its operation id,
+    -- collision handling, and all-or-nothing preflight on legacy restores.
     input('batchgame.exe')
     local a=save('one.mkv','first')
     local b=save('two.mkv','second')
     local from_a,from_b=a.src,b.src
-    local rules=first..'\nbatchgame.exe = Batch'
-    local preview=t.rr.preview_rules(assert(t.parse_rules(rules)))
-    assert(a.file_id==t.rr.identity(a.src) and b.file_id==t.rr.identity(b.src))
-    assert(preview.count==2 and preview.conflicts==1 and preview.unavailable==0,preview.text)
-    assert(#preview.examples==2 and preview.text:find('Batch',1,true))
-    assert(not exists(h.root..'/dest/Batch'))
-    assert(h.read(from_a)=='first' and h.read(from_b)=='second')
-    s.rr_section='games';s.rr_template='{original}'
-    script_update(s)
-    props=script_properties()
-    s.game_rules_editor=rules
-    props.retry(props)
-    assert(props.rr_plan.visible and not exists(h.root..'/dest/Batch'))
-    -- Editing the draft invalidates confirmation, even for the same count.
-    s.game_rules_editor=first..'\nbatchgame.exe = Different'
-    props.rr_apply_all(props)
-    assert(props.rr_plan.visible and props.rr_plan.description:find('Different',1,true))
-    assert(not exists(h.root..'/dest/Different') and h.read(from_a)=='first')
-    s.game_rules_editor=rules
-    props.retry(props);props.rr_apply_all(props)
-    assert(a.phase=='done' and b.phase=='pending','batch must advance one clip per tick')
+    assert(t.rr.assign(a,'Batch') and t.rr.assign(b,'Batch'))
+    a.batch='500';b.batch='500'
+    assert(t.persist())
+    reload()
+    a,b=t.queue[#t.queue-1],newest()
+    assert(t.tick() and a.phase=='done' and b.phase=='pending')
     for _,entry in ipairs(t.rr.undo_groups()) do assert(entry.id~=a.undo_batch) end
     h.tick()
-    assert(a.undo_batch==b.undo_batch and a.undo_batch~='')
+    assert(a.undo_batch==b.undo_batch and a.undo_batch=='500')
     assert(h.read(h.root..'/dest/Batch/Batch.mkv')=='first')
     assert(h.read(h.root..'/dest/Batch/Batch (1).mkv')=='second')
     local group=a.undo_batch
     reload()
     local history=t.rr.undo_groups()
     assert(history[1].id==group and history[1].count==2)
-
-    -- A conflict anywhere in a batch rejects it before any move begins.
     local occupied=assert(io.open(from_b,'wb'))
     occupied:write('another clip');occupied:close()
     assert(not t.rr.undo_batch(group) and not h.read(from_a))
@@ -177,26 +251,14 @@ return function(h)
     h.tick()
     assert(h.read(from_a)=='first' and h.read(from_b)=='second')
 
-    -- A future-only edit survives restarts and unrelated rule changes.
+    -- Rule edits apply to future clips. Retry cannot reclassify past saves.
     input('future.exe')
     local waiting=save('before.mkv','before').src
-    local future=rules..'\nfuture.exe = Future'
-    local draft=assert(t.parse_rules(future))
-    assert(t.rr.preview_rules(draft).count==1)
-    h.fail(true)
-    assert(not t.rr.freeze_rules(draft))
-    h.fail(false)
-    assert(t.persist() and t.rr.preview_rules(draft).count==1)
-    props=script_properties()
-    s.game_rules_editor=future
-    props.retry(props)
-    assert(props.rr_apply_new.visible)
-    props.rr_apply_new(props)
-    assert(s.game_rules_v2:find('future.exe = Future',1,true))
-    s.rr_template='';script_update(s)
+    local future=first..'\nfuture.exe = Future'
+    configure(future)
     reload()
-    assert(t.rr.preview_rules(draft).count==0)
-    t.retry(false,true);h.tick()
+    assert(t.rr.preview_rules==nil and t.rr.freeze_rules==nil)
+    t.retry();h.tick()
     assert(h.read(waiting)=='before')
     local after=save('after.mkv','after')
     assert(after.src==t.norm(h.root..'/dest/Future/after.mkv'))
@@ -214,11 +276,11 @@ return function(h)
     -- reclassifying a tracked clip after an external change.
     local file=assert(io.open(waiting,'ab'))
     file:write(' changed');file:close()
-    local change=assert(t.parse_rules(rules..'\nfuture.exe = Changed'))
-    local changed=t.rr.preview_rules(change)
-    assert(changed.count==0 and changed.unavailable==1)
-    configure(rules..'\nfuture.exe = Changed')
-    t.retry(false,true);h.tick()
+    local changed
+    for _,item in ipairs(t.queue) do if item.src==waiting then changed=item end end
+    assert(changed and not t.rr.assign(changed,'Changed'))
+    configure(first..'\nfuture.exe = Changed')
+    t.retry();h.tick()
     assert(h.read(waiting)=='before changed')
 
     -- An operation limit also applies to repeated corrections of one file.
@@ -235,5 +297,41 @@ return function(h)
         assert(h.read(h.root..'/dest/Layer '..(i-1)..'/many.mkv')=='many moves')
     end
     assert(#t.rr.undo_groups()==0)
-    print('PASS: clip identity, filename corrections, previews, future-only rules and persistent batch undo')
+    -- Only an explicit retry may change the destination of a blocked clip.
+    local prior_base=s.destination_base_dir
+    local frozen=h.write('frozen.mkv','frozen')
+    t.enqueue(frozen)
+    s.destination_base_dir=h.root..'/elsewhere'
+    script_update(s)
+    reload()
+    assert(newest().base==t.norm(prior_base))
+    h.tick()
+    assert(newest().src==t.norm(prior_base..'/Changed/frozen.mkv') and h.read(newest().src)=='frozen')
+    local copy=h.write('redirect.mkv','redirect')
+    s.destination_base_dir=(h.root:sub(1,1):upper()=='C' and 'D:/Other' or 'C:/Other')
+    script_update(s)
+    t.enqueue(copy);h.tick()
+    assert(newest().phase=='blocked' and h.read(copy)=='redirect')
+    s.destination_base_dir=prior_base;script_update(s)
+    t.retry();h.tick()
+    assert(newest().phase=='blocked' and h.read(copy)=='redirect')
+    s.rr_section='clips';s.selected_clip=newest().src;script_update(s)
+    props=script_properties()
+    assert(props.rr_redirect.visible and not props.rr_confirm_file.visible)
+    props.rr_redirect(props);h.tick()
+    assert(newest().phase=='done' and h.read(newest().src)=='redirect' and not h.read(copy))
+
+    -- Multiple undos from the same button must follow the visible receipt.
+    -- A new event between refresh and click must never target a different clip.
+    local earlier=newest()
+    local latest=save('latest.mkv','latest')
+    assert(not t.rr.undo(earlier.seq,earlier.src) and h.read(latest.src)=='latest')
+    local actual=latest.src
+    assert(os.rename(actual,h.root..'/hidden.mkv'))
+    assert(not t.rr.last_available() and not t.rr.undo() and h.read(earlier.src)=='redirect')
+    assert(os.rename(h.root..'/hidden.mkv',actual))
+    assert(t.rr.undo(latest.seq,latest.src) and h.read(h.root..'/latest.mkv')=='latest')
+    assert(t.rr.last_available()==earlier and t.rr.undo(earlier.seq,earlier.src))
+    assert(h.read(copy)=='redirect')
+    print('PASS: clip identity, frozen destinations, individual corrections, future rules and undo history')
 end

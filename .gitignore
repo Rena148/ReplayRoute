@@ -1,5 +1,7 @@
 # Local runtime state and backups (may contain personal file paths)
+/CONTEXTO.md
 obs_organizer_state.json*
+*.sqlite3*
 *.lua.bak
 *.original.lua
 __pycache__/
@@ -11,6 +13,10 @@ test-results/
 *.mov
 *.flv
 *.ts
+*.m4v
+*.avi
+*.m2ts
+*.webm
 ReplayRoute-settings.json*
 ReplayRoute-profile-*.json*
 /dist/

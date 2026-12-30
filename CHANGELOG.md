@@ -1,5 +1,85 @@
 # Changelog
 
+## 3.7.0
+
+### Español
+
+- El panel se reduce a **Inicio**, **Configuración** y **Corregir y deshacer**. Muestra el búfer real, el último destino verificable, ejemplos de nombres y acciones de recuperación cuando hacen falta.
+- **Mover solo este clip** y **Recordar para próximos clips** son independientes. Se deshace un movimiento por vez. Se mantienen hasta veinte operaciones y se impide deshacer un archivo distinto si acaba de llegar otro clip.
+- Una captura activa inequívoca tiene prioridad. La captura de pantalla experimental puede reconocer un juego a pantalla completa en el monitor correcto aunque haya una captura excluida o un objetivo inactivo. Puedes ignorar un programa desde la prueba.
+- Los guardados conservan el destino de entrada. El script verifica la identidad después de mover o deshacer, protege los archivos sustituidos y solicita confirmación si faltaba la identidad inicial. Los borradores incompletos conservan el último valor válido durante la edición.
+- La cola activa se procesa por separado. Desde 64 entradas, los guardados compatibles registran la nueva fila y el movimiento sin duplicar el historial completo. La lectura local de Steam y Epic comienza bajo demanda.
+- Se retiran los atajos de categorías, el editor de plantillas, las sesiones configurables, los perfiles del script, los avisos y la reclasificación masiva. Se conservan los formatos personalizados ya guardados y los trabajos pendientes. Para guardar usa el atajo de OBS.
+- La aplicación portátil queda en pausa y fuera de ambos paquetes de la 3.7.0.
+
+### English
+
+- **Home**, **Settings** and **Fix and undo** replace the previous panel. Check the actual buffer status, last verifiable destination, filename examples and contextual recovery actions.
+- **Move only this clip** and **Remember for future clips** are independent. Undo one move at a time, with up to twenty operations retained. If a new clip arrives, the old button cannot undo a different file.
+- A single confirmed capture takes priority. Experimental display detection can identify a full-screen game on the correct monitor despite excluded captures or idle targets. Ignore a program directly from a test.
+- New saves retain their initial destination. File identity is verified after moving or undoing. Replaced files are protected and missing initial identity requires confirmation. Incomplete edits keep the previous valid value while typing.
+- Active jobs are processed separately. At 64 entries or more, eligible saves journal the new row and move without duplicating the entire history. Local Steam and Epic metadata loads on demand.
+- Retired category hotkeys, custom format editors, configurable sessions, script profiles, notifications and bulk reclassification. Existing custom formats and queued operations are retained. Use the OBS Save Replay shortcut.
+- The portable app is paused and excluded from both 3.7.0 packages.
+
+## 3.6.0
+
+### Español
+
+- El ZIP de OBS incluye solo el script Lua, la licencia y una guía rápida. La biblioteca portátil para Windows x64 y el código fuente se distribuyen en paquetes separados. La aplicación se abre bajo demanda sin instalar Python.
+- Inicio muestra el búfer, el último juego y el clip. Configuración incluye las exclusiones y la captura de pantalla experimental. Opciones avanzadas conserva las reglas, las plantillas, las sesiones, los atajos de categoría, los avisos y los perfiles.
+- Una fuente excluida ya no impide identificar otra captura activa inequívoca. Si solo se captura la aplicación excluida, el clip queda sin clasificar.
+- Inicio aplaza la revisión de archivos eliminados a Clips y deshacer o Diagnóstico. Con 64 registros o más, el script puede anotar el movimiento pendiente sin volver a escribir el historial completo. Los eventos rutinarios del búfer por sí solos ya no obligan a reescribir una cola existente al cerrar.
+- Se añadieron pruebas de guardados consecutivos, colas grandes, migración del panel y arranque del EXE extraído. Una prueba opcional compara OBS portátil con y sin ReplayRoute.
+
+### English
+
+- The OBS ZIP contains only the Lua script, license and quick start. The Windows x64 portable library and source code ship separately. Run the app on demand without installing Python.
+- Home shows buffer status, the last game and the clip. Settings includes exclusions and experimental display capture. Advanced options keeps rules, templates, sessions, category shortcuts, alerts and profiles.
+- An excluded source no longer prevents identification of a single other active game capture. An excluded-only capture keeps the clip unclassified.
+- Home defers deleted file checks to Clips and undo or Diagnostics. With 64 or more records, the script can journal the pending move without rewriting the entire history. Routine buffer events alone no longer trigger an existing queue rewrite at shutdown.
+- Added tests for rapid saves, large queues, panel migration and starting the extracted EXE. An optional benchmark compares portable OBS with and without ReplayRoute.
+
+## 3.5.0
+
+### Español
+
+- La biblioteca opcional ofrece cuadrícula de miniaturas y lista, con temas claro y oscuro. Recuerda la vista, el tema y el idioma elegidos.
+- Busca por nombre, juego o etiqueta mientras escribes. Marca favoritos, edita etiquetas y selecciona clips de varias páginas. Los filtros retiran de la selección los clips ocultos.
+- Revisa sesiones por juego y fecha, y encuentra duplicados exactos mediante una comparación cancelable del contenido. La comparación conserva todos los archivos.
+- Consulta duración, resolución, FPS y tamaño. La vista previa integrada permite pausar y saltar por el vídeo. FFmpeg, FFprobe y FFplay son opcionales. Las miniaturas se procesan en segundo plano y se guardan en una caché local limitada.
+- El script de OBS sigue siendo autónomo. El catálogo de la biblioteca se mantiene separado de la cola de OBS y del historial para deshacer.
+
+### English
+
+- Browse the optional library as a thumbnail grid or a list in light or dark mode. The app remembers the view, theme and language.
+- Search by name, game or tag as you type. Star favorites, edit tags and select across pages. Filters drop hidden clips from the selection.
+- Browse sessions by game and date. Find exact duplicates with a cancelable comparison that keeps every file in place.
+- Inspect duration, resolution, frame rate and size. Pause and seek in the built-in player. FFmpeg, FFprobe and FFplay are optional. Background workers generate thumbnails for a bounded local cache.
+- The OBS script remains standalone. The library catalog stays separate from the OBS queue and undo history.
+
+## 3.2.0-rc.1
+
+### Español
+
+- Inicio muestra el estado del búfer, el destino y el último clip disponible. El selector de sección queda siempre a la vista. Diagnóstico conserva los contadores y el historial.
+- Elige entre cuatro estructuras de carpetas y tres formatos de nombre. Personalizado permite editar plantillas. La vista previa distingue el guardado normal del atajo de categoría cuando usas `{category}`.
+- Mueve un solo clip o prepara una regla para el juego. La edición de una regla, la lista completa y la detección tienen vistas separadas. Un borrador de la lista debe resolverse antes de guardar una regla individual.
+- Se mantienen los ajustes de las versiones 2.4 y 3.0, la cola de formato 2, la revisión de destinos y las operaciones para deshacer. La biblioteca sigue siendo opcional.
+- La cola puede reanudar los movimientos tras un error de escritura. Al recuperar un movimiento o deshacerlo, verifica el archivo aunque otra grabación ya ocupe la ruta anterior. Conserva las colas incompletas para su revisión.
+- Se corrigen las categorías pendientes tras avisos duplicados, la vista previa de sesiones caducadas y la selección de clips al cambiar de página. La detección distingue capturas con el mismo ejecutable en carpetas diferentes.
+- La biblioteca reconoce rutas protegidas con alias de Windows y comprueba de nuevo el historial antes de deshacer. Los lotes interrumpidos ya no impiden deshacer movimientos anteriores.
+
+### English
+
+- Home shows buffer status, the destination and the latest available clip. The section menu stays visible. Diagnostics retains detailed counts and history.
+- Choose from four folder layouts and three filename formats. Custom opens template editing. Previews distinguish regular saves from category hotkeys when using `{category}`.
+- Move a single clip or prepare a game rule. One rule, the full list and detection have separate views. Save or discard list edits before saving a single rule.
+- Keep 2.4 and 3.0 preferences, version 2 queues, destination previews and undo history. The library remains optional.
+- Resume queued moves after a storage error. Recovery verifies the moved or restored file even when a new recording occupies the previous path. Incomplete queues stay intact for inspection.
+- Clear pending categories on duplicate save events, refresh expired session previews and keep selected clips visible across page changes. Detection distinguishes captures of executables with the same name in different folders.
+- The library recognizes Windows aliases for protected paths and rechecks history before undoing a batch. Interrupted batches no longer block earlier undo operations.
+
 ## 3.0.0
 
 - Track clip identity from the first save event. Recheck it before moves, retries and reclassification. Detect a new recording at a reused path independently of the prior game.
