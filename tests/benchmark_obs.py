@@ -23,9 +23,8 @@ import portable_obs
 # observes the destination on the next 15 ms probe (subject to OBS scheduling).
 # GetProcessTimes measures actual CPU time on all cores. IO counters include
 # buffered writes and pipes, so they are not a measure of physical disk writes.
-PROBE = r"""
+PROBE_BASE = r"""
 local obs,ffi=obslua,require('ffi')
-local idle,saves,interval,route=@IDLE@,@SAVES@,@INTERVAL@,@ROUTE@
 ffi.cdef[[
     void *GetCurrentProcess(void);
     int GetProcessTimes(void *,uint64_t*,uint64_t*,uint64_t*,uint64_t*);
@@ -44,8 +43,6 @@ local kernel,lib=ffi.load('kernel32'),ffi.load('obs')
 local process=kernel.GetCurrentProcess()
 local cpu,io,mem=ffi.new('uint64_t[4]'),ffi.new('uint64_t[6]'),ffi.new('RRBenchMemory')
 local ns=obs.os_gettime_ns
-local second,requested,finished=0,0,0
-local request,saved,target
 local function report(line)
     obs.script_log(obs.LOG_INFO,'RRBENCH '..line)
 end
@@ -58,6 +55,12 @@ local function sample()
         tonumber(io[4]),obs.obs_get_active_fps(),obs.obs_get_average_frame_time_ns()/1e6,
         obs.obs_get_lagged_frames(),lib.video_output_get_skipped_frames(lib.obs_get_video())))
 end
+"""
+
+PROBE = PROBE_BASE + r"""
+local idle,saves,interval,route=@IDLE@,@SAVES@,@INTERVAL@,@ROUTE@
+local second,requested,finished=0,0,0
+local request,saved,target
 local function delivered()
     if kernel.GetFileAttributesW(target)==0xFFFFFFFF then return end
     obs.timer_remove(delivered)

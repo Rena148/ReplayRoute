@@ -1,5 +1,5 @@
 function script_description()
-    return '<h2>ReplayRoute 3.7.0</h2><p>'..tr('Save a replay in OBS. ReplayRoute sorts it by game. Start on Home to check the destination.',
+    return '<h2>ReplayRoute 3.7.1</h2><p>'..tr('Save a replay in OBS. ReplayRoute sorts it by game. Start on Home to check the destination.',
         'Guarda una repetición en OBS. ReplayRoute la organiza por juego. En Inicio puedes comprobar el destino.')..'</p>'
 end
 local function read_exclusions(text)
@@ -33,7 +33,7 @@ function script_defaults(s)
         obs.obs_data_set_default_string(s,name,value)
     end
     for name,value in pairs({rr_display=false,subfolder_by_date=false,rr_manifests=true,rr_rename=true,
-        auto_start_replay_buffer=true,auto_create_game_folders=true}) do
+        auto_start_replay_buffer=true,auto_create_game_folders=true,rr_fix_tail=false}) do
         obs.obs_data_set_default_bool(s,name,value)
     end
 end
@@ -61,6 +61,7 @@ function script_update(s)
     if changed_inputs(s) or display~=rr.display or monthly~=subfolder_by_date
         or automatic~=auto_create_game_folders or manifests~=rr.manifests then rr.clear_probe() end
     rr.display=display
+    rr.fix_tail=obs.obs_data_get_bool(s,'rr_fix_tail')
     auto_create_game_folders=automatic
     auto_start_replay_buffer=obs.obs_data_get_bool(s,'auto_start_replay_buffer')
     if manifests~=rr.manifests then

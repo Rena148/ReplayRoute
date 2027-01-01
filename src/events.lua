@@ -38,11 +38,21 @@ local function start_buffer()
         obs.obs_frontend_replay_buffer_start()
     else verify_buffer() end
 end
+-- Lua timers run on the graphics thread. Only the frontend can confirm
+-- whether a particular save event is safe to finish on its UI thread.
+local function saved_on_ui()
+    if not obs.obs_in_task_thread or obs.OBS_TASK_UI==nil or obs.OBS_TASK_GRAPHICS==nil then return false end
+    local ok,ui=pcall(obs.obs_in_task_thread,obs.OBS_TASK_UI)
+    if not ok or not ui then return false end
+    local known,video=pcall(obs.obs_in_task_thread,obs.OBS_TASK_GRAPHICS)
+    return known and video==false
+end
 local function on_event(event)
     if event==obs.OBS_FRONTEND_EVENT_PROFILE_CHANGED then
         rr.session=nil;rr.last_dir=nil;rr.clear_probe();rr.update_base()
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED then
-        local p=obs.obs_frontend_get_last_replay(); if p and p~='' then enqueue(p) end
+        local p=obs.obs_frontend_get_last_replay()
+        if p and p~='' and enqueue(p,saved_on_ui()) then process_queue() end
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED then
         obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
         buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'),true)

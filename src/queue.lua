@@ -25,6 +25,7 @@ local function active_paths(except)
         if row~=except then
             paths[key(row.src)]=true
             if present(row.dst) then paths[key(row.dst)]=true end
+            if row.plan then paths[key(row.plan.dst)]=true end
         end
     end
     return paths
@@ -43,7 +44,7 @@ local function settle(item)
     item.src=item.dst;item.dst='';item.base=''
 end
 
-local function destination(item,preview)
+local function destination(item,preview,planning)
     local folder=item.folder~='' and item.folder or default_folder
     local base=rr.base(item)
     if not valid_base(base) or not safe_folder(folder) then return nil,tr('Invalid destination','Destino no válido') end
@@ -55,7 +56,9 @@ local function destination(item,preview)
         return nil,tr('Different drive. Use the OBS folder, then select Retry with current destination.',
             'Unidad distinta. Usa la carpeta de OBS y elige Reintentar con destino actual.')
     end
-    if not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
+    -- A prediction never creates directories or authorizes a move. Keep
+    -- mount resolution on the delivery tick, including for planned clips.
+    if not planning and not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
     local name=item.name and item.name~='' and item.name or get_filename_from_path(item.src)
     if not safe_folder(name) then return nil,tr('Invalid filename','Nombre de archivo no válido') end
     if not preview then
@@ -65,10 +68,18 @@ local function destination(item,preview)
     local stem,ext=name:match('^(.*)(%.[^.]*)$'); stem=stem or name; ext=ext or ''
     local source=key(item.src)
     local active_paths_now=active_paths(item)
-    for n=0,9999 do
+    -- Bound work in the saved-event callback for crowded destinations.
+    for n=0,planning and 15 or 9999 do
         local path=join(dir,stem..(n==0 and '' or ' ('..n..')')..ext)
         local k=key(path)
-        if k==source or (not active_paths_now[k] and not exists(path)) then return path end
+        if k==source then return path end
+        if not active_paths_now[k] and not exists(path) then
+            if planning then
+                local err=kernel32.GetLastError()
+                if err~=2 and err~=3 then return nil end
+            end
+            return path
+        end
     end
     return nil,tr('Too many filename collisions','Demasiados nombres repetidos')
 end
@@ -231,6 +242,27 @@ local function complete(item)
         return false
     end
     item.file_id=verified
+    -- Only the initial verified delivery of a new OBS event may edit timing.
+    -- Undo, manual assignments and legacy rows never acquire this marker.
+    local timing=''
+    local proof=present(item.fix_tail) and item.fix_tail~='pending' and item.fix_tail or nil
+    if proof or (item.fix_tail=='pending' and rr.fix_tail and not present(item.undo_from)
+            and key(item.original)==key(item.src)) then
+        local result,check=rr.correct_tail(item.dst,verified,proof)
+        if result=='unverified' or (proof and result~='verified') or rr.identity(item.dst)~=verified then
+            item.fix_tail=check or proof or ''
+            if key(item.src)==key(item.dst) then item.dst='' end
+            fail(item,tr('Check the MP4 at its destination. Could not verify the timing edit.',
+                'Revisa el MP4 en su destino. No se pudo verificar el ajuste de tiempo.'),true)
+            return false
+        elseif result=='skipped' then
+            timing=tr(' | Timing check skipped',' | Comprobación de tiempo omitida')
+        elseif type(result)=='number' then
+            timing=tr(' | Final frame advanced by ',' | Último fotograma adelantado ')
+                ..string.format('%.2f ms',result*1000/120)
+        end
+    end
+    item.fix_tail=''
     if key(item.src)~=key(item.dst) then remember_move(item) end
     settle(item)
     item.batch='';item.error='';item.attempts=0
@@ -241,7 +273,7 @@ local function complete(item)
         obs.obs_data_set_string(settings_ref,'game_rules_v2',rules_text())
         obs.obs_data_set_string(settings_ref,'learned_games',rules_text(learned))
     end
-    note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason))
+    note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason)..timing)
     if item.phase=='auto_routed' then rr.bound_auto(queue) end
     trim_completed(queue)
     return persist()
@@ -349,6 +381,7 @@ function rr.undo(seq,src)
 end
 local timer_ms=0
 local function stop_queue_timer()
+    if timer_ms==0 then return end
     obs.timer_remove(process_queue)
     timer_ms=0
 end
@@ -382,6 +415,8 @@ local function changed_source(item)
 end
 
 local function move_one(item)
+    local plan=item.plan
+    item.plan=nil
     local src=norm(item.src)
     local expected=expected_id(item)
     if not rr.local_path(src) then
@@ -416,12 +451,21 @@ local function move_one(item)
     if expected and expected~=actual then return changed_source(item) end
     item.file_id=actual
     local dst,err=destination(item)
-    if not dst then return fail(item,err,true) end
+    if not dst then
+        -- A recovered plan can precede the creation of its folder. Allow
+        -- redirection only with the original still verified here and no
+        -- file at the planned path. Keep ambiguous moves reserved.
+        if item.phase=='moving' and expected==actual and not exists(item.dst) then
+            local code=kernel32.GetLastError()
+            if code==2 or code==3 then item.dst='' end
+        end
+        return fail(item,err,true)
+    end
     item.dst=dst
     if key(dst)==key(src) then return complete(item) end
 
     item.phase='moving'
-    if not rr.persist_intent(item) then return end -- durable intent before rename
+    if not rr.persist_intent(item,plan) then return end -- durable intent before rename
     -- Re-check after writing the journal. Never replace a destination,
     -- and never perform a cross-volume copy in OBS's callback.
     local checked=rr.identity(src)
@@ -458,7 +502,7 @@ local function flush_ready()
     if storage_ok then process_queue() end
 end
 
-local function enqueue(path)
+local function enqueue(path,from_ui)
     path=norm(path)
     if indexed~=#queue then rr.reindex() end
     local incoming=rr.local_path(path) and rr.identity(path) or nil
@@ -498,18 +542,35 @@ local function enqueue(path)
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial)
     local item={src=path,original=path,dst='',exe=exe,folder=folder or '',reason=why,file_id=incoming or '?',
         phase='pending',error='',attempts=0,next=0,month=stamp:sub(1,7),routing=routing or '',stamp=stamp}
+    if rr.fix_tail and incoming and path:lower():match('%.mp4$') then item.fix_tail='pending' end
     item.base=config_error=='' and rr.current_base(item) or ''
     rr.prepare_clip(item)
     if rr.template~='' and rr.valid_template(rr.template) then
         item.name_template=rr.template
         item.name=rr.filename(item,folder or default_folder,item.name_template)
     end
+    if incoming and storage_ok and config_error=='' and valid_base(item.base) then
+        local candidate=destination(item,true,true)
+        if candidate and key(candidate)~=k then
+            item.plan={src=path,id=incoming,dst=candidate}
+        end
+    end
     table.insert(queue,item)
     index_row(item)
     note(tr('Queued: ','En cola: ')..path..' | '..rr.translate(why)..' | '..exe)
     local ok
     if previous then ok=persist() else ok=rr.persist_new(item) end
-    if ok then schedule() end
+    if not ok then item.plan=nil;return end
+    -- Finish only this new save in the frontend event. Blocked history
+    -- must not send later, independent clips back to the graphics thread.
+    -- A pending retry or older work keeps its timer and ordering.
+    if from_ui and timer_ms==0 and config_error=='' and incoming then
+        for _,other in ipairs(active) do
+            if other~=item and queued(other) then schedule();return end
+        end
+        return true
+    end
+    schedule()
 end
 local function prune_missing_clips()
     if not loaded or not storage_ok then return false end
@@ -548,6 +609,8 @@ function rr.assign(item,folder)
         return false
     end
     item.file_id=actual
+    item.plan=nil
+    item.fix_tail=''
     if rr.rename_on_change~=false and present(item.name_template) and item.name_template:find('{game}',1,true) then
         item.name=rr.filename(item,folder,item.name_template)
     elseif item.phase~='pending' and item.phase~='blocked' then
@@ -578,6 +641,7 @@ function rr.confirm_file(item,id)
         return false
     end
     item.file_id=id
+    item.fix_tail=''
     retry_one(item)
     if not persist() then return false end
     schedule()

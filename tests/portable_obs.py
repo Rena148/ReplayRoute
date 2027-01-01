@@ -64,7 +64,7 @@ obs.timer_add(stop_sample,14500)
 """
 
 
-def prepare(folder):
+def prepare(folder, probe=None):
     # OBS verifies all its core modules at startup. The scene below has only
     # a color source, with no audio inputs, outputs or monitor captures.
     # OBS 33 moved bundled plugins from obs-plugins to core.
@@ -81,7 +81,7 @@ def prepare(folder):
     clips = folder / "clips"
     clips.mkdir()
     script = folder / SOURCE.name
-    script.write_text(SOURCE.read_text(encoding='utf-8') + PROBE, encoding='utf-8')
+    script.write_text(SOURCE.read_text(encoding='utf-8') + (PROBE if probe is None else probe), encoding='utf-8')
     scene = dict(name='ReplayTest', current_scene='Test', current_program_scene='Test',
                  sources=[dict(name='Color', id='color_source', versioned_id='color_source_v3',
                                settings=dict(color=4286023830, width=640, height=360)),

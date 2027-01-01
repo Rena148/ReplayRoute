@@ -145,6 +145,11 @@ function rr.gone(path)
     local err=tonumber(kernel32.GetLastError())
     return err==2 and directory(rr.parent(path))
 end
+function rr.info_identity(f)
+    if bit.band(f.attributes,0x410)~=0 or (f.indexHigh==0 and f.indexLow==0) then return nil end
+    return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
+        f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
+end
 function rr.identity(path)
     -- Inspect the link itself. A rename would move a reparse point, while
     -- opening it normally would report the identity of its target.
@@ -153,9 +158,7 @@ function rr.identity(path)
     local f=ffi.new('RR_FILE_INFO')
     local ok=kernel32.GetFileInformationByHandle(h,f)
     kernel32.CloseHandle(h)
-    if ok==0 or bit.band(f.attributes,0x410)~=0 or (f.indexHigh==0 and f.indexLow==0) then return nil end
-    return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
-        f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
+    if ok~=0 then return rr.info_identity(f) end
 end
 -- NTFS may inherit the previous creation time when reusing a filename.
 -- Only reconcile this during a rename. Keep strict comparisons on retries.

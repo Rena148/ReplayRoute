@@ -8,9 +8,9 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '3.7.0'
+VERSION = '3.7.1'
 SCRIPT = 'obs_replay_organizer.lua'
-PARTS = ('runtime', 'filesystem', 'storage', 'detection', 'routing', 'queue',
+PARTS = ('runtime', 'filesystem', 'storage', 'detection', 'timing', 'routing', 'queue',
          'events', 'review', 'settings', 'controls', 'paths', 'interface', 'main')
 # Keep OBS completely independent of the application, Python and media tools.
 RELEASE_FILES = (SCRIPT, 'LICENSE', 'docs/START.md')
@@ -19,14 +19,18 @@ RELEASE_FILES = (SCRIPT, 'LICENSE', 'docs/START.md')
 SOURCE_FILES = RELEASE_FILES + (
     'build.py',
     'README.md', 'README.es.md', 'CHANGELOG.md',
-    '.github/workflows/windows.yml', 'docs/GUIDE.md', 'docs/GUIDE.es.md',
+    '.github/workflows/windows.yml', f'.github/releases/v{VERSION}.md', 'docs/GUIDE.md', 'docs/GUIDE.es.md',
     'docs/brand/replayroute-icon.png',
     'tests/run_lua.py', 'tests/portable_obs.py', 'tests/native_json_adapter.lua',
     'tests/test_build.py', 'tests/test_organizer.lua', 'tests/test_v24.lua', 'tests/test_bindings.lua',
     'tests/test_controls_v3.lua', 'tests/test_detection_v3.lua', 'tests/test_events_v3.lua',
     'tests/test_journal_v3.lua', 'tests/test_panel_v3.lua', 'tests/test_queue_v3.lua',
     'tests/test_recovery_v3.lua', 'tests/test_load_v3.lua',
-    'tests/benchmark_obs.py',
+    'tests/benchmark_obs.py', 'tests/benchmark_timing.py', 'tests/portable_timing.py', 'tests/verify_replay_av.py',
+    'tests/test_timing_v3.lua',
+    'tests/performance/compare.py', 'tests/performance/test_compare.py', 'tests/performance/contention.py',
+    'tests/performance/observe.lua', 'tests/performance/README.md',
+    'tests/fpsdual/loopback.py', 'tests/fpsdual/test_loopback.py',
 ) + tuple(f'src/{name}.lua' for name in PARTS)
 
 

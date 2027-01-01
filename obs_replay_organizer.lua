@@ -2,7 +2,7 @@
 
 -- src/runtime.lua
 --[[
-    ReplayRoute 3.7.0 - OBS Replay Buffer clip organizer for Windows.
+    ReplayRoute 3.7.1 - OBS Replay Buffer clip organizer for Windows.
     Native Win32 calls through LuaJIT FFI; no external shell processes.
 ]]
 
@@ -146,7 +146,7 @@ local settings_ref
 local process_queue, schedule
 local fields = {'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source','base'}
+    'layout','category','session','capture_date','origin_source','base','fix_tail'}
 
 -- src/filesystem.lua
 local function norm(p)
@@ -296,6 +296,11 @@ function rr.gone(path)
     local err=tonumber(kernel32.GetLastError())
     return err==2 and directory(rr.parent(path))
 end
+function rr.info_identity(f)
+    if bit.band(f.attributes,0x410)~=0 or (f.indexHigh==0 and f.indexLow==0) then return nil end
+    return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
+        f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
+end
 function rr.identity(path)
     -- Inspect the link itself. A rename would move a reparse point, while
     -- opening it normally would report the identity of its target.
@@ -304,9 +309,7 @@ function rr.identity(path)
     local f=ffi.new('RR_FILE_INFO')
     local ok=kernel32.GetFileInformationByHandle(h,f)
     kernel32.CloseHandle(h)
-    if ok==0 or bit.band(f.attributes,0x410)~=0 or (f.indexHigh==0 and f.indexLow==0) then return nil end
-    return table.concat({f.volume,f.indexHigh,f.indexLow,f.created.dwHighDateTime,f.created.dwLowDateTime,
-        f.sizeHigh,f.sizeLow,f.written.dwHighDateTime,f.written.dwLowDateTime},':')
+    if ok~=0 then return rr.info_identity(f) end
 end
 -- NTFS may inherit the previous creation time when reusing a filename.
 -- Only reconcile this during a rename. Keep strict comparisons on retries.
@@ -371,8 +374,16 @@ local function serialize(rows,checkpoint)
     local arr = obs.obs_data_array_create()
     for _,item in ipairs(rows or queue) do
         local row = obs.obs_data_create()
+        -- A fresh save can carry its rename intent in the same v2 record.
+        -- In memory it remains pending until the timer rechecks the paths.
+        -- After a crash even an older reader sees a normal recoverable move.
+        local plan=item.plan
+        if item.phase~='pending' or item.dst~='' then plan=nil end
         for _,f in ipairs(fields) do
             local v=item[f]
+            if plan then
+                if f=='dst' then v=plan.dst elseif f=='phase' then v='moving' end
+            end
             if v and v~='' and v~=0 and not (f=='original' and v==item.src) then
                 obs.obs_data_set_string(row,f,tostring(v))
             end
@@ -435,7 +446,19 @@ function rr.persist_new(item)
     append_row=item
     return true
 end
-function rr.persist_intent(item)
+function rr.persist_intent(item,plan)
+    -- Only a live, unconsumed plan can avoid a second write. Never infer
+    -- durability from a recovered .bak or an externally replaced state file.
+    if plan and plan.src==item.src and plan.id==item.file_id and plan.dst==item.dst
+        and snapshot_id and rr.identity(state_path)==snapshot_id then
+        -- A burst may have added one more item to the journal on top
+        -- of the snapshot holding this plan. Check both files in that case.
+        if append_row and saved_count+1==#queue then
+            if intent_id and rr.identity(intent_path)==intent_id then return true end
+        elseif not append_row and not exists(intent_path) and saved_count==#queue then
+            return true
+        end
+    end
     if #queue<64 or not snapshot_id or rr.identity(state_path)~=snapshot_id then return persist() end
     if append_row and append_row==item and intent_id and rr.identity(intent_path)==intent_id then
         return journal(item,true)
@@ -1247,6 +1270,291 @@ local function detect()
     return fg or '',nil,'No capture target or recognized foreground game'
 end
 
+-- src/timing.lua
+-- New OBS replays only. The muxer can close the file after a future reference
+-- picture but before one or two B pictures which would precede it on screen.
+-- Never remux or rewrite samples. Only an isolated presentation offset in the
+-- final moov is eligible. Unsupported layouts fall through to normal routing.
+do
+ffi.cdef[[
+BOOL SetFilePointerEx(HANDLE,int64_t,int64_t*,DWORD);
+BOOL WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
+BOOL SetFileTime(HANDLE,const RR_FILETIME*,const RR_FILETIME*,const RR_FILETIME*);
+BOOL GetVolumeInformationByHandleW(HANDLE,LPWSTR,DWORD,DWORD*,DWORD*,DWORD*,LPWSTR,DWORD);
+]]
+
+-- Offsets inside strings and on disk are zero-based. No pointer arithmetic on
+-- untrusted box offsets. The whole parser runs under pcall and never writes.
+local function uint(s,i)
+    local a,b,c,d=s:byte(i+1,i+4)
+    return ((a*256+b)*256+c)*256+d
+end
+local function be32(n)
+    return string.char(math.floor(n/16777216),math.floor(n/65536)%256,math.floor(n/256)%256,n%256)
+end
+local function boxes(data,parent)
+    local pos,limit=parent.pos,parent.limit
+    local out={tracks={}}
+    local count=0
+    while pos<limit do
+        count=count+1
+        assert(count<=64 and pos+8<=limit)
+        local size,kind=uint(data,pos),data:sub(pos+5,pos+8)
+        assert(size>=8 and pos+size<=limit)
+        local b={pos=pos+8,limit=pos+size}
+        if kind=='trak' then
+            table.insert(out.tracks,b)
+        else
+            assert(not out[kind])
+            out[kind]=b
+        end
+        pos=pos+size
+    end
+    return out
+end
+local function full(data,b,min)
+    assert(b and b.limit-b.pos>=min and uint(data,b.pos)==0)
+    return b.pos
+end
+local function entries(data,b,width,max)
+    local p=full(data,b,8)
+    local n=uint(data,p+4)
+    assert(n>0 and n<=max and p+8+n*width==b.limit)
+    return p+8,n
+end
+
+-- Require a single sample description and local chunks wholly inside mdat
+-- for every track. In particular, no audio sample may alias the patched bytes.
+local function samples(data,stbl,codec,start,stop)
+    local desc=full(data,stbl.stsd,24)
+    assert(uint(data,desc+4)==1 and desc+8+uint(data,desc+8)==stbl.stsd.limit)
+    assert(data:sub(desc+13,desc+16)==codec and uint(data,desc+20)%65536==1 and not stbl.stz2)
+    local sizes=full(data,stbl.stsz,12)
+    local n=uint(data,sizes+8)
+    assert(n>0 and n<=216000 and uint(data,sizes+4)==0 and sizes+12+n*4==stbl.stsz.limit)
+    local wide=stbl.co64~=nil
+    assert(not (wide and stbl.stco))
+    local stride=wide and 8 or 4
+    local offsets,chunks=entries(data,stbl.co64 or stbl.stco,stride,n)
+    local map=entries(data,stbl.stsc,12,chunks)
+    local cursor,per,next_run=0,0,1
+    local previous=start
+    for i=1,chunks do
+        if i==next_run then
+            assert(uint(data,map)==i and uint(data,map+8)==1)
+            per=uint(data,map+4)
+            assert(per>0)
+            map=map+12
+            next_run=map<stbl.stsc.limit and uint(data,map) or chunks+1
+            assert(next_run>i and (map==stbl.stsc.limit or next_run<=chunks))
+        end
+        local pos=uint(data,offsets)
+        if wide then pos=pos*4294967296+uint(data,offsets+4) end
+        assert(pos>=previous and pos<stop and cursor+per<=n)
+        for j=1,per do
+            local size=uint(data,sizes+12+cursor*4)
+            assert(size>0)
+            pos=pos+size
+            cursor=cursor+1
+        end
+        assert(pos<=stop)
+        previous=pos
+        offsets=offsets+stride
+    end
+    assert(cursor==n and map==stbl.stsc.limit)
+    return n
+end
+
+local function video_plan(data,movie,track,media,stbl,n)
+    local md=full(data,media.mdhd,24)
+    local timescale=uint(data,md+12)
+    local step=timescale/120
+    local st=entries(data,stbl.stts,8,1)
+    assert(n>=5 and step>0 and uint(data,st)==n and uint(data,st+4)==step)
+    if not stbl.ctts then return end
+    local ct=entries(data,stbl.ctts,8,n)
+    local origin=uint(data,ct+4)
+    -- OBS H.264 with two frames of reordering and a simple, unit-rate edit.
+    local edit=entries(data,boxes(data,track.edts).elst,12,1)
+    assert(origin==2*step and uint(data,edit+4)==origin and uint(data,edit+8)==65536)
+    local seen,decoded,patch={},0,nil
+    for pos=ct,stbl.ctts.limit-8,8 do
+        local run,offset=uint(data,pos),uint(data,pos+4)
+        assert(run>0 and decoded+run<=n and offset%step==0 and offset<=4*step)
+        for i=decoded,decoded+run-1 do
+            -- Presentation order can differ from packet order. Require n-1
+            -- distinct consecutive slots starting at zero, plus one outlier.
+            local slot=i+(offset-origin)/step
+            if slot>=n then
+                local missing=slot-(n-1)
+                assert(not patch and run==1 and i>=n-2 and offset==4*step and missing<=2)
+                patch={pos=pos+4,old=be32(offset),new=be32(offset-missing*step),missing=missing,sample=i+1}
+            else
+                if slot==n-1 then return end -- healthy tail or an interior discontinuity
+                assert(slot>=0 and not seen[slot])
+                seen[slot]=true
+            end
+        end
+        decoded=decoded+run
+    end
+    assert(decoded==n)
+    if not patch then return end
+    if patch.missing==1 then
+        assert(uint(data,stbl.ctts.limit-8)==1 and uint(data,stbl.ctts.limit-4)==step)
+    end
+    -- Leave every random-access point at its original timestamp. In the
+    -- absence of stss every sample is a sync sample, so skip that layout.
+    local keys=entries(data,stbl.stss,4,n)
+    local previous=0
+    for p=keys,stbl.stss.limit-4,4 do
+        local index=uint(data,p)
+        assert(index>previous and index<=n and index~=patch.sample)
+        previous=index
+    end
+    -- Refuse trimmed timelines. The OBS muxer can round its edit duration
+    -- and track duration in opposite directions in the movie time base.
+    local mv=full(data,movie.mvhd,100)
+    local scale=uint(data,mv+12)
+    local tk=track.tkhd
+    assert(scale>=120 and tk.limit-tk.pos>=84 and data:byte(tk.pos+1)==0)
+    local ticks=(n+patch.missing)*scale/120
+    local duration=uint(data,tk.pos+20)
+    assert(math.abs(ticks-duration)<=1 and math.abs(ticks-uint(data,edit))<=1
+        and uint(data,mv+16)>=duration-1)
+    local span=uint(data,md+16)-(n+patch.missing)*step
+    assert(span==0 or span==step)
+    return patch
+end
+
+local function check_audio(data,media,stbl,n)
+    local md=full(data,media.mdhd,24)
+    assert(not stbl.ctts and uint(data,md+12)>0)
+    local first=entries(data,stbl.stts,8,n)
+    local samples,duration=0,0
+    for p=first,stbl.stts.limit-8,8 do
+        local count,delta=uint(data,p),uint(data,p+4)
+        assert(count>0 and delta>0 and samples+count<=n)
+        samples=samples+count
+        duration=duration+count*delta
+    end
+    assert(samples==n and duration==uint(data,md+16))
+end
+
+local function plan(data,start,stop)
+    local movie=boxes(data,{pos=0,limit=#data})
+    assert(not movie.mvex and #movie.tracks>=1 and #movie.tracks<=7)
+    local video,patch=false,nil
+    for _,b in ipairs(movie.tracks) do
+        local track=boxes(data,b)
+        local media=boxes(data,track.mdia)
+        local handler=full(data,media.hdlr,12)
+        local kind=data:sub(handler+9,handler+12)
+        local minf=boxes(data,media.minf)
+        local ref=entries(data,boxes(data,minf.dinf).dref,12,1)
+        assert(uint(data,ref)==12 and data:sub(ref+5,ref+8)=='url ' and uint(data,ref+8)==1)
+        local stbl=boxes(data,minf.stbl)
+        if kind=='vide' then
+            assert(not video)
+            video=true
+            patch=video_plan(data,movie,track,media,stbl,samples(data,stbl,'avc1',start,stop))
+            if not patch then return end
+        else
+            assert(kind=='soun')
+            check_audio(data,media,stbl,samples(data,stbl,'mp4a',start,stop))
+        end
+    end
+    return patch
+end
+
+local function correct(file,expected,attempt)
+    -- Keep the queue's strict identity (including last write time) intact,
+    -- even if OBS exits between this edit and the move checkpoint.
+    if not attempt.verify then
+        local keep=ffi.new('RR_FILETIME',4294967295,4294967295)
+        if kernel32.SetFileTime(file,nil,nil,keep)==0 then return end
+    end
+    local info=ffi.new('RR_FILE_INFO')
+    if kernel32.GetFileInformationByHandle(file,info)==0 or info.links~=1
+       or bit.band(info.attributes,0x4e11)~=0 or rr.info_identity(info)~=expected then return end
+    local fs=ffi.new('wchar_t[32]')
+    if kernel32.GetVolumeInformationByHandleW(file,nil,0,nil,nil,nil,fs,32)==0 or from_wide(fs)~='NTFS' then return end
+    local size=info.sizeHigh*4294967296+info.sizeLow
+    if size<64 or size>2^40 then return end
+    local count=ffi.new('DWORD[1]')
+    local function read(pos,length)
+        local buf=ffi.new('uint8_t[?]',length)
+        if kernel32.SetFilePointerEx(file,pos,nil,0)~=0 and
+           kernel32.ReadFile(file,buf,length,count,nil)~=0 and count[0]==length then
+            return ffi.string(buf,length)
+        end
+    end
+    -- After an unverified write, a retry must positively identify either
+    -- the old or new field on the same file. It cannot patch from a journal.
+    if attempt.verify then
+        local at,old,new=attempt.verify:match('^verify:(%d+):(%d+):(%d+)$')
+        at,old,new=tonumber(at),tonumber(old),tonumber(new)
+        if not at or at>size-4 or old>4294967295 or new>=old then return end
+        local value=read(at,4)
+        if value==be32(old) or value==be32(new) then return 'verified' end
+        return
+    end
+    -- OBS's replay muxer writes ftyp [free] mdat moov, including when
+    -- Recording Format is Hybrid MP4. Never scan or copy the media payload.
+    local head=read(0,64)
+    if not head or head:sub(5,12)~='ftypisom' then return end
+    local pos=uint(head,0)
+    if pos<16 or pos>40 then return end
+    if head:sub(pos+5,pos+8)=='free' and uint(head,pos)==8 then pos=pos+8 end
+    if head:sub(pos+5,pos+8)~='mdat' then return end
+    local length,start=uint(head,pos),pos+8
+    if length==1 then
+        length=uint(head,pos+8)*4294967296+uint(head,pos+12)
+        start=pos+16
+    end
+    local stop=pos+length
+    if stop<=start or size-stop<16 or size-stop>8*1024*1024 then return end
+    local box=read(stop,8)
+    if not box or box:sub(5)~='moov' or uint(box,0)~=size-stop then return end
+    local data=read(stop+8,size-stop-8)
+    if not data then return end
+    local patch=plan(data,start,stop)
+    if not patch then return end
+    local at=stop+8+patch.pos
+    if read(at,4)~=patch.old then return end
+    -- Exclusive, write-through handle. Only write the bytes that differ,
+    -- and never straddle a sector boundary.
+    local first,last=1,4
+    while patch.old:byte(first)==patch.new:byte(first) do first=first+1 end
+    while patch.old:byte(last)==patch.new:byte(last) do last=last-1 end
+    local address,length=at+first-1,last-first+1
+    if address%512+length>512 then return 'skipped' end
+    local function replace(value)
+        return kernel32.SetFilePointerEx(file,address,nil,0)~=0
+            and kernel32.WriteFile(file,value:sub(first,last),length,count,nil)~=0 and count[0]==length
+            and read(at,4)==value
+    end
+    attempt.proof=string.format('verify:%.0f:%d:%d',at,uint(patch.old,0),uint(patch.new,0))
+    if replace(patch.new) then return patch.missing end
+    if read(at,4)==patch.old or replace(patch.old) then return 'skipped' end
+    return 'unverified'
+end
+
+function rr.correct_tail(path,expected,verify)
+    -- A receipt may still need verification after opt-out. That path only
+    -- reads the saved field and never acquires write access.
+    if not verify and not rr.fix_tail then return end
+    if not rr.local_path(path) or not path:lower():match('%.mp4$')
+       or kernel32.GetDriveTypeW(to_wide(path:sub(1,3)))~=3 then return end
+    local file=kernel32.CreateFileW(to_wide(path),verify and 0x80000000 or 0xc0000000,0,nil,3,0x80200000,nil)
+    if file==nil or file==ffi.cast('HANDLE',-1) then return 'skipped' end
+    local attempt={verify=verify}
+    local ok,result=pcall(correct,file,expected,attempt)
+    kernel32.CloseHandle(file)
+    if ok then return result,attempt.proof end
+    if attempt.proof then return 'unverified',attempt.proof end
+end
+end
+
 -- src/routing.lua
 -- A layout is a sequence of safe directory components relative to the base.
 -- Validate both the literal pattern and the expanded components on every use.
@@ -1389,6 +1697,7 @@ local function active_paths(except)
         if row~=except then
             paths[key(row.src)]=true
             if present(row.dst) then paths[key(row.dst)]=true end
+            if row.plan then paths[key(row.plan.dst)]=true end
         end
     end
     return paths
@@ -1407,7 +1716,7 @@ local function settle(item)
     item.src=item.dst;item.dst='';item.base=''
 end
 
-local function destination(item,preview)
+local function destination(item,preview,planning)
     local folder=item.folder~='' and item.folder or default_folder
     local base=rr.base(item)
     if not valid_base(base) or not safe_folder(folder) then return nil,tr('Invalid destination','Destino no válido') end
@@ -1419,7 +1728,9 @@ local function destination(item,preview)
         return nil,tr('Different drive. Use the OBS folder, then select Retry with current destination.',
             'Unidad distinta. Usa la carpeta de OBS y elige Reintentar con destino actual.')
     end
-    if not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
+    -- A prediction never creates directories or authorizes a move. Keep
+    -- mount resolution on the delivery tick, including for planned clips.
+    if not planning and not same_volume(item.src,dir) then return nil,tr('Choose a folder on the same local volume as the clip','Elige una carpeta en el mismo volumen local que el clip') end
     local name=item.name and item.name~='' and item.name or get_filename_from_path(item.src)
     if not safe_folder(name) then return nil,tr('Invalid filename','Nombre de archivo no válido') end
     if not preview then
@@ -1429,10 +1740,18 @@ local function destination(item,preview)
     local stem,ext=name:match('^(.*)(%.[^.]*)$'); stem=stem or name; ext=ext or ''
     local source=key(item.src)
     local active_paths_now=active_paths(item)
-    for n=0,9999 do
+    -- Bound work in the saved-event callback for crowded destinations.
+    for n=0,planning and 15 or 9999 do
         local path=join(dir,stem..(n==0 and '' or ' ('..n..')')..ext)
         local k=key(path)
-        if k==source or (not active_paths_now[k] and not exists(path)) then return path end
+        if k==source then return path end
+        if not active_paths_now[k] and not exists(path) then
+            if planning then
+                local err=kernel32.GetLastError()
+                if err~=2 and err~=3 then return nil end
+            end
+            return path
+        end
     end
     return nil,tr('Too many filename collisions','Demasiados nombres repetidos')
 end
@@ -1595,6 +1914,27 @@ local function complete(item)
         return false
     end
     item.file_id=verified
+    -- Only the initial verified delivery of a new OBS event may edit timing.
+    -- Undo, manual assignments and legacy rows never acquire this marker.
+    local timing=''
+    local proof=present(item.fix_tail) and item.fix_tail~='pending' and item.fix_tail or nil
+    if proof or (item.fix_tail=='pending' and rr.fix_tail and not present(item.undo_from)
+            and key(item.original)==key(item.src)) then
+        local result,check=rr.correct_tail(item.dst,verified,proof)
+        if result=='unverified' or (proof and result~='verified') or rr.identity(item.dst)~=verified then
+            item.fix_tail=check or proof or ''
+            if key(item.src)==key(item.dst) then item.dst='' end
+            fail(item,tr('Check the MP4 at its destination. Could not verify the timing edit.',
+                'Revisa el MP4 en su destino. No se pudo verificar el ajuste de tiempo.'),true)
+            return false
+        elseif result=='skipped' then
+            timing=tr(' | Timing check skipped',' | Comprobación de tiempo omitida')
+        elseif type(result)=='number' then
+            timing=tr(' | Final frame advanced by ',' | Último fotograma adelantado ')
+                ..string.format('%.2f ms',result*1000/120)
+        end
+    end
+    item.fix_tail=''
     if key(item.src)~=key(item.dst) then remember_move(item) end
     settle(item)
     item.batch='';item.error='';item.attempts=0
@@ -1605,7 +1945,7 @@ local function complete(item)
         obs.obs_data_set_string(settings_ref,'game_rules_v2',rules_text())
         obs.obs_data_set_string(settings_ref,'learned_games',rules_text(learned))
     end
-    note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason))
+    note(tr('Saved: ','Guardado: ')..item.src..' | '..rr.translate(item.reason)..timing)
     if item.phase=='auto_routed' then rr.bound_auto(queue) end
     trim_completed(queue)
     return persist()
@@ -1713,6 +2053,7 @@ function rr.undo(seq,src)
 end
 local timer_ms=0
 local function stop_queue_timer()
+    if timer_ms==0 then return end
     obs.timer_remove(process_queue)
     timer_ms=0
 end
@@ -1746,6 +2087,8 @@ local function changed_source(item)
 end
 
 local function move_one(item)
+    local plan=item.plan
+    item.plan=nil
     local src=norm(item.src)
     local expected=expected_id(item)
     if not rr.local_path(src) then
@@ -1780,12 +2123,21 @@ local function move_one(item)
     if expected and expected~=actual then return changed_source(item) end
     item.file_id=actual
     local dst,err=destination(item)
-    if not dst then return fail(item,err,true) end
+    if not dst then
+        -- A recovered plan can precede the creation of its folder. Allow
+        -- redirection only with the original still verified here and no
+        -- file at the planned path. Keep ambiguous moves reserved.
+        if item.phase=='moving' and expected==actual and not exists(item.dst) then
+            local code=kernel32.GetLastError()
+            if code==2 or code==3 then item.dst='' end
+        end
+        return fail(item,err,true)
+    end
     item.dst=dst
     if key(dst)==key(src) then return complete(item) end
 
     item.phase='moving'
-    if not rr.persist_intent(item) then return end -- durable intent before rename
+    if not rr.persist_intent(item,plan) then return end -- durable intent before rename
     -- Re-check after writing the journal. Never replace a destination,
     -- and never perform a cross-volume copy in OBS's callback.
     local checked=rr.identity(src)
@@ -1822,7 +2174,7 @@ local function flush_ready()
     if storage_ok then process_queue() end
 end
 
-local function enqueue(path)
+local function enqueue(path,from_ui)
     path=norm(path)
     if indexed~=#queue then rr.reindex() end
     local incoming=rr.local_path(path) and rr.identity(path) or nil
@@ -1862,18 +2214,35 @@ local function enqueue(path)
     local stamp=os.date('%Y-%m-%d %H-%M-%S')..' '..string.format('%03d',rr.serial)
     local item={src=path,original=path,dst='',exe=exe,folder=folder or '',reason=why,file_id=incoming or '?',
         phase='pending',error='',attempts=0,next=0,month=stamp:sub(1,7),routing=routing or '',stamp=stamp}
+    if rr.fix_tail and incoming and path:lower():match('%.mp4$') then item.fix_tail='pending' end
     item.base=config_error=='' and rr.current_base(item) or ''
     rr.prepare_clip(item)
     if rr.template~='' and rr.valid_template(rr.template) then
         item.name_template=rr.template
         item.name=rr.filename(item,folder or default_folder,item.name_template)
     end
+    if incoming and storage_ok and config_error=='' and valid_base(item.base) then
+        local candidate=destination(item,true,true)
+        if candidate and key(candidate)~=k then
+            item.plan={src=path,id=incoming,dst=candidate}
+        end
+    end
     table.insert(queue,item)
     index_row(item)
     note(tr('Queued: ','En cola: ')..path..' | '..rr.translate(why)..' | '..exe)
     local ok
     if previous then ok=persist() else ok=rr.persist_new(item) end
-    if ok then schedule() end
+    if not ok then item.plan=nil;return end
+    -- Finish only this new save in the frontend event. Blocked history
+    -- must not send later, independent clips back to the graphics thread.
+    -- A pending retry or older work keeps its timer and ordering.
+    if from_ui and timer_ms==0 and config_error=='' and incoming then
+        for _,other in ipairs(active) do
+            if other~=item and queued(other) then schedule();return end
+        end
+        return true
+    end
+    schedule()
 end
 local function prune_missing_clips()
     if not loaded or not storage_ok then return false end
@@ -1912,6 +2281,8 @@ function rr.assign(item,folder)
         return false
     end
     item.file_id=actual
+    item.plan=nil
+    item.fix_tail=''
     if rr.rename_on_change~=false and present(item.name_template) and item.name_template:find('{game}',1,true) then
         item.name=rr.filename(item,folder,item.name_template)
     elseif item.phase~='pending' and item.phase~='blocked' then
@@ -1942,6 +2313,7 @@ function rr.confirm_file(item,id)
         return false
     end
     item.file_id=id
+    item.fix_tail=''
     retry_one(item)
     if not persist() then return false end
     schedule()
@@ -2012,11 +2384,21 @@ local function start_buffer()
         obs.obs_frontend_replay_buffer_start()
     else verify_buffer() end
 end
+-- Lua timers run on the graphics thread. Only the frontend can confirm
+-- whether a particular save event is safe to finish on its UI thread.
+local function saved_on_ui()
+    if not obs.obs_in_task_thread or obs.OBS_TASK_UI==nil or obs.OBS_TASK_GRAPHICS==nil then return false end
+    local ok,ui=pcall(obs.obs_in_task_thread,obs.OBS_TASK_UI)
+    if not ok or not ui then return false end
+    local known,video=pcall(obs.obs_in_task_thread,obs.OBS_TASK_GRAPHICS)
+    return known and video==false
+end
 local function on_event(event)
     if event==obs.OBS_FRONTEND_EVENT_PROFILE_CHANGED then
         rr.session=nil;rr.last_dir=nil;rr.clear_probe();rr.update_base()
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED then
-        local p=obs.obs_frontend_get_last_replay(); if p and p~='' then enqueue(p) end
+        local p=obs.obs_frontend_get_last_replay()
+        if p and p~='' and enqueue(p,saved_on_ui()) then process_queue() end
     elseif event==obs.OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED then
         obs.timer_remove(start_buffer);obs.timer_remove(verify_buffer)
         buffer_status='Active'; note(tr('Replay Buffer active','Búfer activo'),true)
@@ -2294,7 +2676,7 @@ end
 
 -- src/settings.lua
 function script_description()
-    return '<h2>ReplayRoute 3.7.0</h2><p>'..tr('Save a replay in OBS. ReplayRoute sorts it by game. Start on Home to check the destination.',
+    return '<h2>ReplayRoute 3.7.1</h2><p>'..tr('Save a replay in OBS. ReplayRoute sorts it by game. Start on Home to check the destination.',
         'Guarda una repetición en OBS. ReplayRoute la organiza por juego. En Inicio puedes comprobar el destino.')..'</p>'
 end
 local function read_exclusions(text)
@@ -2328,7 +2710,7 @@ function script_defaults(s)
         obs.obs_data_set_default_string(s,name,value)
     end
     for name,value in pairs({rr_display=false,subfolder_by_date=false,rr_manifests=true,rr_rename=true,
-        auto_start_replay_buffer=true,auto_create_game_folders=true}) do
+        auto_start_replay_buffer=true,auto_create_game_folders=true,rr_fix_tail=false}) do
         obs.obs_data_set_default_bool(s,name,value)
     end
 end
@@ -2356,6 +2738,7 @@ function script_update(s)
     if changed_inputs(s) or display~=rr.display or monthly~=subfolder_by_date
         or automatic~=auto_create_game_folders or manifests~=rr.manifests then rr.clear_probe() end
     rr.display=display
+    rr.fix_tail=obs.obs_data_get_bool(s,'rr_fix_tail')
     auto_create_game_folders=automatic
     auto_start_replay_buffer=obs.obs_data_get_bool(s,'auto_start_replay_buffer')
     if manifests~=rr.manifests then
@@ -2445,7 +2828,7 @@ local function value(s,name) return s and obs.obs_data_get_string(s,name) or '' 
 local sections={
     home={'test_detection','refresh'},
     settings={'destination_base_dir','rr_folder_style','rr_name_style','rr_sample','auto_start_replay_buffer',
-        'auto_create_game_folders','rr_exclusions','rr_display','rr_language'},
+        'auto_create_game_folders','rr_fix_tail','rr_exclusions','rr_display','rr_language'},
     clips={'selected_clip','refresh'}
 }
 local function section(s)
@@ -2759,6 +3142,10 @@ function script_properties()
         tr('Start Replay Buffer after OBS loads.','Inicia el búfer cuando OBS termine de cargar.'))
     set_tip(obs.obs_properties_add_bool(p,'auto_create_game_folders',tr('Auto-create game folders','Crear carpetas de juegos automáticamente')),
         tr('Reuse matching folders or create new ones for unknown games.','Reutiliza o crea carpetas para juegos nuevos.'))
+    set_tip(obs.obs_properties_add_bool(p,'rr_fix_tail',tr('Correct last frame timing (120 FPS MP4)',
+        'Corregir tiempo del último fotograma (MP4 a 120 FPS)')),
+        tr('Off by default. Adjusts the last video timestamp in compatible new MP4s without re-encoding. Undo restores the location only.',
+            'Desactivado por defecto. Ajusta la última marca de tiempo del vídeo en MP4 nuevos compatibles sin recodificar. Deshacer solo restaura la ubicación.'))
     set_tip(obs.obs_properties_add_bool(p,'rr_display',tr('Display Capture (experimental)','Captura de pantalla (experimental)')),
         tr('Recognize fullscreen games on the monitor captured by OBS. Test detection with the game in front.',
             'Reconoce juegos a pantalla completa en el monitor capturado por OBS. Prueba la detección con el juego en primer plano.'))
@@ -2811,7 +3198,7 @@ function script_load(s)
     rr.sync_styles(s)
     if not restore() then return end
     loaded=true
-    note(tr('ReplayRoute 3.7.0 loaded; queue restored','ReplayRoute 3.7.0 · Cola restaurada'),true)
+    note(tr('ReplayRoute 3.7.1 loaded · Queue restored','ReplayRoute 3.7.1 · Cola restaurada'),true)
     rr.resume_undo()
     rr.register_keys(s)
     obs.obs_frontend_add_event_callback(on_event)

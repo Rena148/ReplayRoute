@@ -11,8 +11,16 @@ local function serialize(rows,checkpoint)
     local arr = obs.obs_data_array_create()
     for _,item in ipairs(rows or queue) do
         local row = obs.obs_data_create()
+        -- A fresh save can carry its rename intent in the same v2 record.
+        -- In memory it remains pending until the timer rechecks the paths.
+        -- After a crash even an older reader sees a normal recoverable move.
+        local plan=item.plan
+        if item.phase~='pending' or item.dst~='' then plan=nil end
         for _,f in ipairs(fields) do
             local v=item[f]
+            if plan then
+                if f=='dst' then v=plan.dst elseif f=='phase' then v='moving' end
+            end
             if v and v~='' and v~=0 and not (f=='original' and v==item.src) then
                 obs.obs_data_set_string(row,f,tostring(v))
             end
@@ -75,7 +83,19 @@ function rr.persist_new(item)
     append_row=item
     return true
 end
-function rr.persist_intent(item)
+function rr.persist_intent(item,plan)
+    -- Only a live, unconsumed plan can avoid a second write. Never infer
+    -- durability from a recovered .bak or an externally replaced state file.
+    if plan and plan.src==item.src and plan.id==item.file_id and plan.dst==item.dst
+        and snapshot_id and rr.identity(state_path)==snapshot_id then
+        -- A burst may have added one more item to the journal on top
+        -- of the snapshot holding this plan. Check both files in that case.
+        if append_row and saved_count+1==#queue then
+            if intent_id and rr.identity(intent_path)==intent_id then return true end
+        elseif not append_row and not exists(intent_path) and saved_count==#queue then
+            return true
+        end
+    end
     if #queue<64 or not snapshot_id or rr.identity(state_path)~=snapshot_id then return persist() end
     if append_row and append_row==item and intent_id and rr.identity(intent_path)==intent_id then
         return journal(item,true)

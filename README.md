@@ -12,7 +12,7 @@
     A lightweight OBS Studio Lua script for <b>64-bit Windows</b> that routes Replay Buffer clips straight into per-game folders and works offline.
   </p>
   <p>
-    <a href="#releases--download"><img alt="Version 3.7.0" src="https://img.shields.io/badge/version-3.7.0-2563eb?style=flat-square"></a>
+    <a href="#releases--download"><img alt="Version 3.7.1" src="https://img.shields.io/badge/version-3.7.1-2563eb?style=flat-square"></a>
     <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Windows_x64-OBS_Studio_(LuaJIT)-1e293b?style=flat-square">
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square"></a>
     <img alt="No telemetry · Offline" src="https://img.shields.io/badge/offline-no_telemetry-16a34a?style=flat-square">
@@ -37,7 +37,7 @@
 
 ## Features
 
-ReplayRoute 3.7.0 organizes each replay saved by OBS. By default it keeps the video name and moves the file to a per-game folder under your recording directory. It works offline with a single Lua file.
+ReplayRoute 3.7.1 organizes each replay saved by OBS. By default it keeps the video name and moves the file to a per-game folder under your recording directory. It works offline with a single Lua file.
 
 | Section | What you can do |
 |---|---|
@@ -47,8 +47,7 @@ ReplayRoute 3.7.0 organizes each replay saved by OBS. By default it keeps the vi
 
 ## Releases & download
 
-- [Standalone Lua](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/obs_replay_organizer.lua) or [ReplayRoute-3.7.0.zip](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/ReplayRoute-3.7.0.zip) with a [quick start](docs/START.md) and license.
-- [ReplayRoute-3.7.0-source.zip](https://github.com/Rena148/ReplayRoute/releases/download/v3.7.0/ReplayRoute-3.7.0-source.zip) contains the script sources, guides and tests. ReplayRoute Library development is paused.
+The [latest published release](https://github.com/Rena148/ReplayRoute/releases/latest) includes the standalone Lua, the OBS ZIP and a source archive with guides and tests. Check the version before downloading. The library remains on hold.
 
 [Published releases](https://github.com/Rena148/ReplayRoute/releases) · [Changelog](CHANGELOG.md) · [Full guide](docs/GUIDE.md)
 
@@ -67,6 +66,8 @@ Already running ReplayRoute? [Upgrade in place](docs/GUIDE.md#install-or-upgrade
 - If a clip landed in the wrong folder, select it in **Fix and undo** and enter a game folder. **Remember for future clips** appears when ReplayRoute identified the executable. Click **Move only this clip** as well to correct the selected file.
 
 ## Behavior and limits
+
+By default the script only organizes files. The optional last-frame adjustment changes the presentation time of the last picture in some 120 FPS MP4s. Undoing a move keeps that adjustment.
 
 Ambiguous clips go to `Unclassified`. ReplayRoute moves files on the same local volume, checks file identity and avoids overwrites. You can undo up to 20 operations. See the [recovery guide](docs/GUIDE.md#recovery) if a move is blocked. The history contains paths and verification data. Keep separate backups of your recordings.
 

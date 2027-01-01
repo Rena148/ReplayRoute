@@ -20,7 +20,7 @@ void* obs_data_create_from_json_file_safe(const char*,const char*);
 local lib=ffi.load(assert(os.getenv('OBS_BIN'))..'/obs.dll')
 local fields={'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source','base'}
+    'layout','category','session','capture_date','origin_source','base','fix_tail'}
 local function save(d,path)
  local native=lib.obs_data_create()
  if d.format then

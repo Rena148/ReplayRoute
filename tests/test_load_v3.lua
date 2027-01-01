@@ -66,6 +66,7 @@ return function(h)
     for path,contents in pairs(files) do assert(h.read(path)==contents) end
     print(string.format('BURST 256 clips: %d bytes, %d full writes, %d intents, %d idle writes',
         bytes,full,intents,idle_writes))
+    assert(full+intents==512,'expected one durable intent and one receipt per clip')
 
     -- Simulate many unresolved rows without creating thousands of videos.
     for _,size in ipairs({128,500,1000,10000}) do
@@ -83,9 +84,25 @@ return function(h)
         local elapsed=(os.clock()-start)*1000
         print(string.format('LOAD %d rows: %.1f ms, %d bytes, %d full writes, %d intents, %d intent bytes',
             size,elapsed,bytes,full,intents,largest))
-        assert(intents==2 and full==1 and largest<2048,'excessive journal writes')
+        assert(intents==1 and full==1 and largest<2048,'excessive journal writes')
         assert(not h.read(state..'.intent') and not h.timers[t.tick])
     end
     assert(idle_writes==0,'buffer events alone rewrote the state')
+    -- Repeat a real burst through the UI event path with 10k rows.
+    -- Neither the size of the checkpoint nor a duplicate event should
+    -- put delivery back onto the video timer.
+    o.OBS_TASK_UI,o.OBS_TASK_GRAPHICS=0,1
+    function o.obs_in_task_thread(thread) return thread==o.OBS_TASK_UI end
+    full,intents=0,0
+    for i=1,8 do
+        local name='ui-burst-'..i..'.mkv'
+        source=h.write(name,name)
+        h.event(o.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED)
+        local delivered=t.queue[#t.queue]
+        assert(not h.timers[t.tick] and delivered.phase=='done' and h.read(delivered.src)==name)
+        h.event(o.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED)
+        assert(delivered==t.queue[#t.queue] and not h.timers[t.tick])
+    end
+    assert(full==8 and intents==8 and not h.read(state..'.intent'))
     print('PASS: idle, rapid duplicate events, bounded history and large queue')
 end

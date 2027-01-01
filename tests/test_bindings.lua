@@ -27,6 +27,12 @@ OBS_ORGANIZER_TEST={foreground=function() return nil end}
 dofile(os.getenv('RR_SCRIPT') or 'obs_replay_organizer.lua')
 local s=o.obs_data_create()
 script_defaults(s)
+assert(not o.obs_data_get_bool(s,'rr_fix_tail') and not o.obs_data_has_user_value(s,'rr_fix_tail'))
+o.obs_data_set_bool(s,'rr_fix_tail',true)
+script_defaults(s)
+assert(o.obs_data_get_bool(s,'rr_fix_tail'))
+o.obs_data_unset_user_value(s,'rr_fix_tail')
+assert(not o.obs_data_get_bool(s,'rr_fix_tail'))
 assert(o.obs_data_get_string(s,'game_rules_v2')=='' and o.obs_data_get_string(s,'destination_base_dir')=='')
 o.obs_data_set_bool(s,'show_options',true)
 -- ReplayRoute 2.3.1 persisted no optional rename or undo fields.

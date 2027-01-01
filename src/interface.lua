@@ -12,6 +12,10 @@ function script_properties()
         tr('Start Replay Buffer after OBS loads.','Inicia el búfer cuando OBS termine de cargar.'))
     set_tip(obs.obs_properties_add_bool(p,'auto_create_game_folders',tr('Auto-create game folders','Crear carpetas de juegos automáticamente')),
         tr('Reuse matching folders or create new ones for unknown games.','Reutiliza o crea carpetas para juegos nuevos.'))
+    set_tip(obs.obs_properties_add_bool(p,'rr_fix_tail',tr('Correct last frame timing (120 FPS MP4)',
+        'Corregir tiempo del último fotograma (MP4 a 120 FPS)')),
+        tr('Off by default. Adjusts the last video timestamp in compatible new MP4s without re-encoding. Undo restores the location only.',
+            'Desactivado por defecto. Ajusta la última marca de tiempo del vídeo en MP4 nuevos compatibles sin recodificar. Deshacer solo restaura la ubicación.'))
     set_tip(obs.obs_properties_add_bool(p,'rr_display',tr('Display Capture (experimental)','Captura de pantalla (experimental)')),
         tr('Recognize fullscreen games on the monitor captured by OBS. Test detection with the game in front.',
             'Reconoce juegos a pantalla completa en el monitor capturado por OBS. Prueba la detección con el juego en primer plano.'))

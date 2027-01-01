@@ -333,5 +333,33 @@ return function(h)
     assert(t.rr.undo(latest.seq,latest.src) and h.read(h.root..'/latest.mkv')=='latest')
     assert(t.rr.last_available()==earlier and t.rr.undo(earlier.seq,earlier.src))
     assert(h.read(copy)=='redirect')
+
+    -- Both events arrive before the first tick. Their persisted names
+    -- must remain distinct and keep the same ordering after a power cut.
+    input('first.exe')
+    configure(first,'{game}')
+    t.enqueue(h.write('same-a.mkv','A'))
+    local left=assert(newest().plan).dst
+    t.enqueue(h.write('same-b.mkv','B'))
+    local right=assert(newest().plan).dst
+    assert(left~=right and right==left:gsub('%.mkv$',' (1).mkv'))
+    h.crash();t=h.get()
+    assert(t.queue[#t.queue-1].dst==left and newest().dst==right)
+    h.tick()
+    assert(h.read(left)=='A' and h.read(right)=='B')
+    -- Planning has a small search budget, delivery has the full one.
+    -- Exhaust the first 16 names and preserve an ordinary pending row.
+    for i=2,15 do
+        local occupied=left:gsub('%.mkv$',' ('..i..').mkv')
+        local f=assert(io.open(occupied,'wb'))
+        f:write(tostring(i));f:close()
+    end
+    t.enqueue(h.write('overflow.mkv','overflow'))
+    assert(not newest().plan and newest().phase=='pending')
+    h.crash();t=h.get()
+    assert(newest().phase=='pending' and newest().dst=='')
+    h.tick()
+    assert(newest().src==left:gsub('%.mkv$',' (16).mkv') and h.read(newest().src)=='overflow')
+    assert(h.read(left)=='A' and h.read(right)=='B')
     print('PASS: clip identity, frozen destinations, individual corrections, future rules and undo history')
 end

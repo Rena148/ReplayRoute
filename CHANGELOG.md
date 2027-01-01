@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.7.1
+
+[Notas y resultados de las pruebas · Release notes and test results](https://github.com/Rena148/ReplayRoute/releases/tag/v3.7.1)
+
+- En los guardados normales ReplayRoute comprueba si OBS ha enviado el evento desde la interfaz y puede completar el movimiento allí. Así evita que una escritura lenta en ese paso frene el renderizado. Los reintentos y las colas pendientes mantienen su temporizador.
+- For regular saves ReplayRoute checks whether OBS sent the event from its UI thread and can finish delivery there. This keeps slow writes in that step off the graphics thread. Retries and existing backlogs retain their timer.
+- Al recibir un clip, ReplayRoute registra el destino previsto junto con el archivo de origen. En los guardados habituales usa dos escrituras de estado en lugar de tres. Antes de mover vuelve a comprobar el destino, el archivo y el registro guardado. Conserva la recuperación y la opción de deshacer.
+- ReplayRoute now records the intended destination when it queues a new clip. Typical saves use two state writes instead of three. The script rechecks the file, destination and saved state before moving, preserving crash recovery and undo.
+- ReplayRoute corrige el intervalo final de repeticiones MP4 compatibles a 120 FPS sin recodificar ni tocar el audio. La opción está desactivada por defecto y se conserva la elección guardada en Configuración. Se aplica a guardados nuevos y conserva el historial de movimientos.
+- ReplayRoute corrects the final interval of compatible 120 FPS MP4 replays without re-encoding or changing audio. The option is off by default and respects saved preferences. It applies to new saves and preserves move history.
+- Tras un cierre inesperado, puedes reintentar en otra carpeta si la original queda obstruida y se comprueba que el clip sigue en origen y que el destino previsto no existe.
+- After a shutdown, you can retry in another folder if the planned folder is blocked and ReplayRoute verifies the original clip and confirms that its intended destination is absent.
+
 ## 3.7.0
 
 ### Español

@@ -146,5 +146,105 @@ return function(h)
         h.reload();t=h.get();row=t.queue[#t.queue]
         assert(row.phase=='undone' and row.src==input and h.read(input)==mode)
     end
-    print('PASS: storage recovery, independent edits and positive verification after move and undo')
+    -- For a small queue the first checkpoint is also the rename intent.
+    -- Planning must not create folders or make an in-memory pending row
+    -- indistinguishable from a move that might already have happened.
+    local state=h.root..'/obs_organizer_state.json'
+    local function checkpoint()
+        local rows=h.o.obs_data_create_from_json_file_safe(state,'bak').queue
+        assert(#rows==#t.queue and #rows<64 and not h.read(state..'.intent'))
+        return rows[#rows]
+    end
+    s.game_rules_v2='sample.exe = Planned\nreplacement.exe = Replacement'
+    s.rr_layout='{game}';s.rr_template=''
+    h.reload();t=h.get()
+    local dir=t.norm(h.root..'/dest/Planned')
+    local function planned(name)
+        local input=t.norm(h.write(name,name))
+        local output=dir..'\\'..name
+        t.enqueue(input)
+        local live,stored=t.queue[#t.queue],checkpoint()
+        assert(live.phase=='pending' and live.dst=='' and h.read(input)==name)
+        assert(stored.phase=='moving' and stored.src==input and stored.dst==output)
+        assert(stored.file_id==t.rr.identity(input) and not h.read(output))
+        return input,output
+    end
+    local save,writes=h.o.obs_data_save_json_safe,0
+    h.o.obs_data_save_json_safe=function(...)
+        writes=writes+1
+        return save(...)
+    end
+    local input,output=planned('two-writes.mkv')
+    assert(writes==1 and t.rr.gone(dir),'enqueue created a destination or wrote twice')
+    assert(t.tick() and writes==2,'expected one intent and one receipt')
+    h.o.obs_data_save_json_safe=save
+    local receipt=checkpoint()
+    assert(receipt.phase=='done' and receipt.src==output and receipt.undo_from==input)
+    assert(receipt.signature==t.rr.identity(output) and h.read(output)=='two-writes.mkv')
+
+    -- Even a byte-identical replacement is a different checkpoint. Refuse
+    -- to move if the fresh write required to supersede it cannot succeed.
+    for _,case in ipairs({'missing-state','replaced-state'}) do
+        local name=case..'.mkv'
+        input,output=planned(name)
+        local contents=h.read(state)
+        local id=assert(t.rr.identity(t.norm(state)))
+        assert(os.rename(state,state..'.'..case))
+        if case=='replaced-state' then h.write('obs_organizer_state.json',contents) end
+        assert(t.rr.identity(t.norm(state))~=id)
+        h.fail(true)
+        assert(t.tick() and not h.timers[t.tick])
+        assert(h.read(input)==name and not h.read(output),'moved without a valid checkpoint')
+        h.fail(false)
+        t.retry()
+        assert(h.timers[t.tick] and t.tick() and h.read(output)==name and not h.read(input))
+        assert(checkpoint().phase=='done')
+    end
+
+    -- Simulate a power cut after rename when only the first write survived.
+    input,output=planned('receipt.mkv')
+    h.fail(true)
+    assert(t.tick() and not h.timers[t.tick] and not h.read(input))
+    assert(h.read(output)=='receipt.mkv' and checkpoint().phase=='moving')
+    h.crash();t=h.get()
+    assert(h.timers[t.tick] and t.tick())
+    receipt=checkpoint()
+    assert(receipt.phase=='done' and receipt.src==output and receipt.undo_from==input)
+    assert(receipt.signature==t.rr.identity(output) and t.rr.last_available()==t.queue[#t.queue])
+    assert(t.rr.undo() and h.read(input)=='receipt.mkv' and not h.read(output))
+
+    -- A second explicit OBS save at a reused source is a new capture. A
+    -- duplicate notification for that same file must not enqueue it twice.
+    input,output=planned('reuse-before-tick.mkv')
+    local previous=h.root..'/preserved.mkv'
+    local size,old_id=#t.queue,checkpoint().file_id
+    assert(os.rename(input,previous))
+    h.scene.items={h.capture('replacement.exe')}
+    h.write('reuse-before-tick.mkv','second')
+    t.enqueue(input);t.enqueue(input)
+    local next_job=checkpoint()
+    assert(#t.queue==size and next_job.file_id~=old_id and next_job.file_id==t.rr.identity(input))
+    assert(next_job.folder=='Replacement' and next_job.dst~=output)
+    assert(t.tick() and h.read(next_job.dst)=='second' and not h.read(output))
+    assert(h.read(previous)=='reuse-before-tick.mkv' and not h.read(input))
+
+    -- After a crash a planned move is restored as "moving". If the
+    -- destination folder is now an ordinary file, the untouched source
+    -- must still be eligible for Retry with current destination.
+    s.game_rules_v2='replacement.exe = Obstructed'
+    script_update(s)
+    input=t.norm(h.write('obstructed.mkv','waiting'))
+    t.enqueue(input)
+    assert(checkpoint().phase=='moving')
+    h.write('dest/Obstructed','occupied')
+    h.crash();t=h.get()
+    local blocked=t.queue[#t.queue]
+    assert(t.tick() and blocked.phase=='blocked' and h.read(input)=='waiting')
+    s.destination_base_dir=h.root..'/reconnected'
+    script_update(s)
+    assert(t.rr.redirect(blocked),'planned path still reserved despite intact source')
+    assert(t.tick() and blocked.phase=='done' and not h.read(input))
+    assert(h.read(h.root..'/reconnected/Obstructed/obstructed.mkv')=='waiting')
+    assert(h.read(h.root..'/dest/Obstructed')=='occupied')
+    print('PASS: storage recovery, two-write delivery, reused paths and verified move and undo')
 end

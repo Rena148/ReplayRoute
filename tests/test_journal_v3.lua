@@ -43,12 +43,40 @@ return function(h)
     h.tick()
     assert(not h.read(intent) and h.read(b.dst)=='before.mkv' and #t.queue==1002)
     t.enqueue(h.write('cannot-journal.mkv','kept'))
+    -- A late collision makes the original intent unusable. If recording
+    -- the new name fails, neither file may be moved or overwritten.
+    local collision=assert(t.destination(t.queue[#t.queue]))
+    local occupied=assert(io.open(collision,'wb'))
+    occupied:write('other');occupied:close()
     h.fail(true)
     t.tick()
-    assert(h.read(h.root..'/cannot-journal.mkv')=='kept')
+    assert(h.read(h.root..'/cannot-journal.mkv')=='kept' and h.read(collision)=='other')
     h.fail(false)
     assert(t.persist());restart();h.tick()
     assert(#t.queue==1003 and h.read(t.queue[#t.queue].src)=='kept')
+    assert(h.read(collision)=='other' and t.queue[#t.queue].src~=collision)
+
+    -- A live plan for a large history depends on its append journal.
+    -- Simulate loss and same-content replacement between enqueue and tick.
+    for _,case in ipairs({'lost','replaced'}) do
+        local src=h.write(case..'-intent.mkv',case)
+        t.enqueue(src)
+        local row=t.queue[#t.queue]
+        local planned=assert(row.plan).dst
+        local data=assert(h.read(intent))
+        assert(os.rename(intent,intent..'.'..case))
+        if case=='replaced' then h.write('obs_organizer_state.json.intent',data) end
+        h.fail(true)
+        assert(t.tick() and h.read(src)==case and not h.read(planned))
+        h.fail(false)
+        t.retry();h.tick()
+        assert(row.src==planned and h.read(planned)==case and not h.read(src))
+        restart()
+        -- A replaced journal is deliberately preserved until recovery
+        -- matches the receipt and a checkpoint can retire its new identity.
+        assert(t.queue[#t.queue].src==planned and not t.report():find('STORAGE ERROR',1,true))
+        assert(t.persist() and not h.read(intent))
+    end
 
     -- Simulate shutdown after checkpoint and before the intent cleanup.
     local destination=start_move('checkpoint.mkv').dst
@@ -89,11 +117,14 @@ return function(h)
     local early=h.write('early.mkv','pending')
     t.enqueue(early)
     local journal=native.load(intent)
-    assert(h.read(state)==before and journal.append_to~='' and journal.queue[1].phase=='pending')
+    assert(h.read(state)==before and journal.append_to~='' and journal.queue[1].phase=='moving')
+    assert(journal.queue[1].dst==t.destination(t.queue[#t.queue],true))
+    assert(journal.queue[1].file_id==t.rr.identity(early))
     local base=journal.queue[1].base
     h.settings.destination_base_dir=h.root..'/later'
     restart()
-    assert(t.queue[#t.queue].phase=='pending' and t.queue[#t.queue].base==base)
+    assert(t.queue[#t.queue].phase=='moving' and t.queue[#t.queue].base==base)
+    assert(not t.queue[#t.queue].plan)
     assert(h.read(early)=='pending' and h.read(state)==before)
     h.tick()
     assert(t.queue[#t.queue].src:sub(1,#base)==base and h.read(t.queue[#t.queue].src)=='pending')
@@ -113,7 +144,7 @@ return function(h)
     if h.read(intent..'.bak') then assert(os.remove(intent..'.bak')) end
     assert(os.rename(intent,intent..'.bak'))
     restart()
-    assert(t.rr.serial==serial and t.queue[#t.queue].phase=='pending')
+    assert(t.rr.serial==serial and t.queue[#t.queue].phase=='moving')
     h.tick()
     local rotated=t.queue[#t.queue]
     assert(h.read(rotated.src)=='rotated')
@@ -125,7 +156,7 @@ return function(h)
     assert(ffi.load('kernel32').CreateHardLinkA(rotated.original,rotated.src,nil)~=0)
     t.enqueue(rotated.original)
     restart()
-    assert(t.rr.serial==serial+1 and t.queue[#t.queue].phase=='pending')
+    assert(t.rr.serial==serial+1 and t.queue[#t.queue].phase=='moving')
     h.tick()
     assert(h.read(rotated.src)=='rotated' and h.read(t.queue[#t.queue].src)=='rotated')
     assert(rotated.src~=t.queue[#t.queue].src)

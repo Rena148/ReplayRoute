@@ -1,5 +1,5 @@
 --[[
-    ReplayRoute 3.7.0 - OBS Replay Buffer clip organizer for Windows.
+    ReplayRoute 3.7.1 - OBS Replay Buffer clip organizer for Windows.
     Native Win32 calls through LuaJIT FFI; no external shell processes.
 ]]
 
@@ -143,4 +143,4 @@ local settings_ref
 local process_queue, schedule
 local fields = {'src','dst','exe','folder','reason','phase','error','attempts','next','month','original','routing','name','undo_from','signature','stamp',
     'file_id','name_template','batch','seq','undo_batch','undo_stack','skip_rule',
-    'layout','category','session','capture_date','origin_source','base'}
+    'layout','category','session','capture_date','origin_source','base','fix_tail'}

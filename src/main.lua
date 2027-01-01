@@ -14,7 +14,7 @@ function script_load(s)
     rr.sync_styles(s)
     if not restore() then return end
     loaded=true
-    note(tr('ReplayRoute 3.7.0 loaded; queue restored','ReplayRoute 3.7.0 · Cola restaurada'),true)
+    note(tr('ReplayRoute 3.7.1 loaded · Queue restored','ReplayRoute 3.7.1 · Cola restaurada'),true)
     rr.resume_undo()
     rr.register_keys(s)
     obs.obs_frontend_add_event_callback(on_event)

@@ -102,5 +102,70 @@ return function(h)
     t=h.get()
     local normal=save(h.write('normal.mkv','normal'))
     assert(not normal.category and not normal.session and normal.layout=='{game}')
+    -- Only a confirmed UI event with no prior runnable work may finish
+    -- inline. Direct enqueue, older bindings and retries keep their timers.
+    local function emit(name)
+        saved=h.write(name,name)
+        h.event(o.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED)
+        return t.queue[#t.queue]
+    end
+    o.OBS_TASK_UI,o.OBS_TASK_GRAPHICS=0,1
+    local function ui(kind) return kind==o.OBS_TASK_UI end
+    o.obs_in_task_thread=ui
+    local direct=emit('direct.mkv')
+    assert(h.read(direct.src)=='direct.mkv' and not h.read(saved) and not h.timers[t.tick])
+    local count=#t.queue
+    h.event(o.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED)
+    assert(#t.queue==count and not h.timers[t.tick])
+    for i,binding in ipairs({function() return true end, function() return false end,
+            function() error('unavailable') end, function(kind) return kind==o.OBS_TASK_GRAPHICS end}) do
+        o.obs_in_task_thread=binding
+        local pending=emit('timer'..i..'.mkv')
+        assert(h.read(saved) and pending.phase=='pending' and h.timers[t.tick]==200)
+        o.obs_in_task_thread=ui
+        local second=emit('queued'..i..'.mkv')
+        assert(second.phase=='pending' and pending.phase=='pending')
+        assert(t.tick() and pending.phase~='pending' and second.phase=='pending')
+        assert(t.tick() and second.phase~='pending' and not h.timers[t.tick])
+    end
+    h.fail(true)
+    local failed=emit('unwritten.mkv')
+    assert(h.read(saved)=='unwritten.mkv' and failed.phase=='pending' and not h.timers[t.tick])
+    h.fail(false)
+    t.retry()
+    assert(h.timers[t.tick] and t.tick() and not h.read(saved))
+    assert(h.read(failed.src)=='unwritten.mkv' and not h.timers[t.tick])
+    -- A reader that hasn't released its handle must not lose the clip
+    -- or force a spin in the UI callback. Preserve the retry deadline.
+    local ffi=require('ffi')
+    local kernel=ffi.load('kernel32')
+    saved=h.write('reader.mkv','locked')
+    local n=kernel.MultiByteToWideChar(65001,0,saved,-1,nil,0)
+    local wide=ffi.new('wchar_t[?]',n)
+    assert(kernel.MultiByteToWideChar(65001,0,saved,-1,wide,n)>0)
+    local lock=kernel.CreateFileW(wide,0x80000000,1,nil,3,0,nil)
+    assert(lock~=ffi.cast('HANDLE',-1))
+    h.event(o.OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED)
+    kernel.CloseHandle(lock)
+    local retry=t.queue[#t.queue]
+    assert(retry.phase=='pending' and retry.attempts==1 and h.timers[t.tick]==1000)
+    assert(h.read(saved)=='locked')
+    retry.next=os.time()+60
+    local independent=emit('independent.mkv')
+    assert(independent.phase=='pending' and h.timers[t.tick]==200)
+    assert(t.tick() and not h.read(saved) and h.read(independent.src)=='independent.mkv')
+    assert(retry.phase=='pending' and h.timers[t.tick]==1000)
+    retry.next=0
+    assert(t.tick() and h.read(retry.src)=='locked' and not h.timers[t.tick])
+    -- A permanently blocked save does not force unrelated clips back
+    -- onto the video thread. The unverified source stays untouched.
+    local identity=t.rr.identity
+    t.rr.identity=function() return nil end
+    local blocked=emit('unreadable.mkv')
+    t.rr.identity=identity
+    assert(t.tick() and blocked.phase=='blocked' and not h.timers[t.tick])
+    local fresh=emit('unrelated.mkv')
+    assert(not h.read(saved) and h.read(fresh.src)=='unrelated.mkv')
+    assert(h.read(blocked.src)=='unreadable.mkv' and not h.timers[t.tick])
     print('PASS: buffer stop, duplicate and empty save events, session preview, versioned sources')
 end

@@ -21,7 +21,7 @@ local function value(s,name) return s and obs.obs_data_get_string(s,name) or '' 
 local sections={
     home={'test_detection','refresh'},
     settings={'destination_base_dir','rr_folder_style','rr_name_style','rr_sample','auto_start_replay_buffer',
-        'auto_create_game_folders','rr_exclusions','rr_display','rr_language'},
+        'auto_create_game_folders','rr_fix_tail','rr_exclusions','rr_display','rr_language'},
     clips={'selected_clip','refresh'}
 }
 local function section(s)
